@@ -553,6 +553,9 @@ importers:
       '@alfred/permissions':
         specifier: workspace:*
         version: link:../permissions
+      '@alfred/toolkit':
+        specifier: workspace:*
+        version: link:../toolkit
       bullmq:
         specifier: 6.7.10
         version: 6.7.10(ioredis@6.1.0)(pg@8.23.1)

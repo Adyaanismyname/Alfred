@@ -20,6 +20,7 @@
     "@alfred/memory": "workspace:*",
     "@alfred/observability": "workspace:*",
     "@alfred/permissions": "workspace:*",
+    "@alfred/toolkit": "workspace:*",
     "bullmq": "6.7.10",
     "ioredis": "6.1.0"
   }

@@ -7,3 +7,4 @@ export * from './nonce-store.js';
 export function createPrisma(databaseUrl: string): PrismaClient {
   return new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
 }
+export * from './action-history.js';

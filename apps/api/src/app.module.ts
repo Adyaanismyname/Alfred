@@ -7,6 +7,7 @@ import { HealthController } from './health.controller.js';
 import { ToolsController } from './tools.controller.js';
 import {
   ApprovalsController,
+  DiagnosticsController,
   ConversationsController,
   MemoriesController,
   RunsController,
@@ -49,6 +50,7 @@ export class AppModule {
         MemoriesController,
         ConversationsController,
         WhatsAppAdminController,
+        DiagnosticsController,
       ],
       providers: [
         OwnerGuard,

@@ -503,3 +503,98 @@ export class WhatsAppAdminController {
     return { queued: true };
   }
 }
+
+// ------------------------------------------------------------------ diagnostics
+// Read-only evidence about what the model is actually doing in production: which models answered, how big the
+// requests are, how long each stage takes, and whether rate limits are in play. No message text is ever returned.
+const DiagQuery = z.object({ hours: z.coerce.number().int().min(1).max(168).default(24) });
+const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+
+@ApiTags('diagnostics')
+@ApiBearerAuth()
+@UseGuards(OwnerGuard)
+@Controller('v1/diagnostics')
+export class DiagnosticsController {
+  constructor(@Inject(SERVICES) private readonly s: Services) {}
+
+  @Get('llm')
+  @ApiOperation({
+    summary: 'Model usage, latency by stage, retries, rate-limit state and failures',
+  })
+  async llm(@Query(new ZodPipe(DiagQuery)) q: z.infer<typeof DiagQuery>) {
+    const p = this.s.prisma;
+    const since = new Date(Date.now() - q.hours * 3_600_000);
+    const rows = <T>(r: T[]) =>
+      r.map((x) =>
+        Object.fromEntries(
+          Object.entries(x as object).map(([k, v]) => [k, typeof v === 'bigint' ? Number(v) : v]),
+        ),
+      );
+
+    const usage = await p.$queryRaw<unknown[]>`
+      SELECT model, count(*)::int AS calls, sum("inputTokens")::int AS "totalIn", sum("outputTokens")::int AS "totalOut",
+             round(avg("inputTokens"))::int AS "avgIn", percentile_cont(0.95) WITHIN GROUP (ORDER BY "inputTokens")::int AS "p95In",
+             max("inputTokens")::int AS "maxIn", round(avg("outputTokens"))::int AS "avgOut", max("outputTokens")::int AS "maxOut",
+             percentile_cont(0.5) WITHIN GROUP (ORDER BY "latencyMs")::int AS "p50LatencyMs",
+             percentile_cont(0.95) WITHIN GROUP (ORDER BY "latencyMs")::int AS "p95LatencyMs"
+      FROM model_usage WHERE at > ${since} GROUP BY model ORDER BY calls DESC`;
+
+    const runs = await p.$queryRaw<unknown[]>`
+      SELECT profile, status::text AS status, count(*)::int AS n, round(avg(iterations)::numeric, 1)::float AS "avgIterations",
+             round(avg("toolCallCount")::numeric, 1)::float AS "avgToolCalls"
+      FROM agent_runs WHERE "createdAt" > ${since} GROUP BY 1, 2 ORDER BY n DESC`;
+
+    const failures = await p.$queryRaw<unknown[]>`
+      SELECT coalesce("failureReason", "limitHit", 'unknown') AS reason, count(*)::int AS n
+      FROM agent_runs WHERE "createdAt" > ${since} AND status = 'FAILED' GROUP BY 1 ORDER BY n DESC`;
+
+    // Where the time goes for messages that came in over WhatsApp, stage by stage (ms).
+    const stages = await p.$queryRaw<unknown[]>`
+      WITH per_run AS (
+        SELECT r.id, min(cm."receivedAt") AS first_in, r."createdAt" AS run_created, t."startedAt" AS task_started,
+               r."finishedAt" AS run_finished, o."sentAt" AS sent
+        FROM agent_runs r
+        JOIN channel_messages cm ON cm."runId" = r.id
+        LEFT JOIN tasks t ON t."runId" = r.id
+        LEFT JOIN channel_outbound o ON o."dedupeKey" = 'run:' || r.id::text || ':' || r.status::text
+        WHERE r."createdAt" > ${since} AND r.status = 'SUCCEEDED'
+        GROUP BY r.id, t."startedAt", o."sentAt")
+      SELECT count(*)::int AS runs,
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (run_created - first_in)) * 1000)::int AS "batchingP50Ms",
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (task_started - run_created)) * 1000)::int AS "queueP50Ms",
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM (task_started - run_created)) * 1000)::int AS "queueP95Ms",
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (run_finished - task_started)) * 1000)::int AS "modelWorkP50Ms",
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM (run_finished - task_started)) * 1000)::int AS "modelWorkP95Ms",
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (sent - run_finished)) * 1000)::int AS "deliveryP50Ms",
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM (sent - run_finished)) * 1000)::int AS "deliveryP95Ms",
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (sent - first_in)) * 1000)::int AS "totalP50Ms",
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM (sent - first_in)) * 1000)::int AS "totalP95Ms"
+      FROM per_run WHERE sent IS NOT NULL`;
+
+    const events = await p.$queryRaw<unknown[]>`
+      SELECT count(*)::int AS calls,
+             count(*) FILTER (WHERE (data->>'attempts')::int > 1)::int AS "retriedCalls",
+             coalesce(sum((data->>'waitedMs')::int), 0)::int AS "totalWaitedMs",
+             count(*) FILTER (WHERE data->>'finishReason' = 'length')::int AS "truncatedByTokenLimit",
+             min((data->>'remainingTokens')::int) AS "minRemainingTokens",
+             count(*) FILTER (WHERE data ? 'remainingTokens')::int AS "callsWithRateLimitHeaders"
+      FROM task_events WHERE type = 'agent.llm' AND at > ${since}`;
+
+    const recentFailures = await p.$queryRaw<unknown[]>`
+      SELECT at, data->>'kind' AS kind, (data->>'status')::int AS status, data->>'message' AS message
+      FROM task_events WHERE type = 'agent.llm.failed' AND at > ${since} ORDER BY at DESC LIMIT 10`;
+
+    return {
+      windowHours: q.hours,
+      note: 'Latency per call (model_usage) excludes time spent waiting between retries; see events.totalWaitedMs. Rate-limit and retry fields exist only for calls made after this endpoint shipped.',
+      modelUsage: rows(usage),
+      runs: rows(runs),
+      runFailures: rows(failures),
+      whatsappStagesMs: rows(stages).map((r) =>
+        Object.fromEntries(Object.entries(r).map(([k, v]) => [k, num(v)])),
+      ),
+      llmEvents: rows(events),
+      recentLlmFailures: rows(recentFailures),
+    };
+  }
+}

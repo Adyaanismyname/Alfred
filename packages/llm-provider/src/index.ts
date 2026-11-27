@@ -26,12 +26,26 @@ export interface LlmToolDef {
   parameters: Record<string, unknown>;
 }
 
+export type ReasoningEffort = 'low' | 'medium' | 'high';
+
+/** Provider rate-limit state from the last response's headers (what is left, and when it refills). */
+export interface RateLimitInfo {
+  limitRequests?: number;
+  remainingRequests?: number;
+  limitTokens?: number;
+  remainingTokens?: number;
+  resetRequestsMs?: number;
+  resetTokensMs?: number;
+}
+
 export interface LlmRequest {
   profile: ModelProfile;
   messages: LlmMessage[];
   tools?: LlmToolDef[];
   maxOutputTokens: number;
   temperature?: number;
+  /** Reasoning models only. Unset = the provider's default. */
+  reasoningEffort?: ReasoningEffort;
   parallelToolCalls?: boolean;
 }
 
@@ -44,6 +58,11 @@ export interface LlmResponse {
   latencyMs: number;
   /** Estimate from configured prices; NOT provider billing. */
   estimatedCostUsd: number;
+  /** From response headers, when the provider sends them. */
+  rateLimit?: RateLimitInfo;
+  /** Calls made to get this response (1 = no retry) and time spent waiting between them. */
+  attempts?: number;
+  waitedMs?: number;
 }
 
 export interface LlmCallOptions {
@@ -112,6 +131,14 @@ export interface RetryOptions {
   /** Injectable for tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
+  /** Called before each retry, so waits are visible in logs instead of looking like a slow model. */
+  onRetry?: (i: {
+    attempt: number;
+    kind: LlmErrorKind;
+    status?: number;
+    retryAfterMs?: number;
+    waitMs: number;
+  }) => void;
 }
 
 const defaultSleep = (ms: number, signal?: AbortSignal) =>
@@ -140,9 +167,11 @@ export class RetryingProvider implements LlmProvider {
   async chat(req: LlmRequest, opts: LlmCallOptions = {}): Promise<LlmResponse> {
     const sleep = this.o.sleep ?? defaultSleep;
     const rnd = this.o.random ?? Math.random;
+    let waitedMs = 0;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.inner.chat(req, opts);
+        const res = await this.inner.chat(req, opts);
+        return attempt === 1 ? res : { ...res, attempts: attempt, waitedMs };
       } catch (e) {
         if (
           !(e instanceof LlmError) ||
@@ -153,7 +182,16 @@ export class RetryingProvider implements LlmProvider {
           throw e;
         const backoff = Math.min(this.o.maxDelayMs, this.o.baseDelayMs * 2 ** (attempt - 1));
         const delay = Math.max(e.retryAfterMs ?? 0, Math.round(backoff * (0.5 + rnd() / 2)));
-        await sleep(Math.min(delay, this.o.maxDelayMs), opts.signal);
+        const waitMs = Math.min(delay, this.o.maxDelayMs);
+        this.o.onRetry?.({
+          attempt,
+          kind: e.kind,
+          status: e.opts.status,
+          retryAfterMs: e.retryAfterMs,
+          waitMs,
+        });
+        waitedMs += waitMs;
+        await sleep(waitMs, opts.signal);
       }
     }
   }

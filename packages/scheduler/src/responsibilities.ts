@@ -67,12 +67,39 @@ export class ResponsibilityService {
     return { row, created: true };
   }
 
-  async list(status: 'OPEN' | 'DONE' | 'DROPPED' = 'OPEN', limit = 50) {
+  async list(status: 'OPEN' | 'DONE' | 'DROPPED' | 'ALL' = 'OPEN', limit = 50) {
     return this.prisma.responsibility.findMany({
-      where: { status },
-      orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
+      where: status === 'ALL' ? {} : { status },
+      // 'ALL' answers "what did I just close?": most recently touched first
+      orderBy:
+        status === 'ALL'
+          ? [{ updatedAt: 'desc' }]
+          : [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
       take: Math.min(limit, 100),
     });
+  }
+
+  /** Undo a completion or drop: open again, with a fresh reminder schedule (optionally a new due time). */
+  async reopen(id: string, due?: string): Promise<boolean> {
+    const cur = await this.prisma.responsibility.findFirst({
+      where: { id, status: { in: ['DONE', 'DROPPED'] } },
+    });
+    if (!cur) return false;
+    const dueAt = due ? parseDue(due, this.o.timezone) : cur.dueAt;
+    await this.prisma.responsibility.update({
+      where: { id },
+      data: {
+        status: 'OPEN',
+        completedAt: null,
+        dueAt,
+        followUpCount: 0,
+        nextFollowUpAt: nextFollowUp(
+          { dueAt, followUpCount: 0, mode: cur.followUpMode as FollowUpMode },
+          this.now(),
+        ),
+      },
+    });
+    return true;
   }
 
   async complete(id: string) {

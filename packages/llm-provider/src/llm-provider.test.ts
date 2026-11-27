@@ -247,3 +247,100 @@ describe('the chat profile', () => {
     expect((await p.validateModels()).map((m) => m.profile).sort()).toEqual(['fast', 'reasoning']);
   });
 });
+
+describe('rate-limit evidence', () => {
+  const hdr = (o: Record<string, string>) => ({ get: (k: string) => o[k.toLowerCase()] ?? null });
+  it('parses Groq reset durations and limit headers', async () => {
+    const { parseRateLimit, parseResetDuration } = await import('./groq.js');
+    expect(parseResetDuration('2m59.56s')).toBe(179_560);
+    expect(parseResetDuration('7.66s')).toBe(7660);
+    expect(parseResetDuration('120ms')).toBe(120);
+    expect(parseResetDuration('nonsense')).toBeUndefined();
+    expect(
+      parseRateLimit(
+        hdr({
+          'x-ratelimit-remaining-tokens': '412',
+          'x-ratelimit-limit-tokens': '8000',
+          'x-ratelimit-reset-tokens': '7.66s',
+        }),
+      ),
+    ).toEqual({
+      limitRequests: undefined,
+      remainingRequests: undefined,
+      limitTokens: 8000,
+      remainingTokens: 412,
+      resetRequestsMs: undefined,
+      resetTokensMs: 7660,
+    });
+    expect(parseRateLimit(hdr({}))).toBeUndefined();
+  });
+  it('returns headers and sends reasoning effort when the client supports withResponse', async () => {
+    const reply = {
+      choices: [{ finish_reason: 'stop', message: { content: 'hi', tool_calls: [] } }],
+      usage: { prompt_tokens: 3, completion_tokens: 1 },
+    };
+    const create = vi.fn((_b: unknown) => {
+      const p = Promise.resolve(reply) as Promise<unknown> & {
+        withResponse: () => Promise<unknown>;
+      };
+      p.withResponse = async () => ({
+        data: reply,
+        response: { headers: hdr({ 'x-ratelimit-remaining-tokens': '77' }) },
+      });
+      return p;
+    });
+    const prov = new GroqProvider({
+      apiKey: 'k',
+      models,
+      pricing,
+      client: {
+        chat: { completions: { create } },
+        models: { list: async () => ({ data: [] }) },
+      } as never,
+    });
+    const r = await prov.chat({
+      profile: 'fast',
+      messages: [{ role: 'user', content: 'x' }],
+      maxOutputTokens: 10,
+      reasoningEffort: 'high',
+    });
+    expect(r.rateLimit?.remainingTokens).toBe(77);
+    expect((create.mock.calls[0]![0] as { reasoning_effort: string }).reasoning_effort).toBe(
+      'high',
+    );
+  });
+  it('a retried call reports its attempts and the time spent waiting', async () => {
+    const calls = [
+      new LlmError('rl', 'rate_limit', { retryAfterMs: 5000 }),
+      new LlmError('rl', 'rate_limit', { retryAfterMs: 5000 }),
+    ];
+    const inner = {
+      name: 'x',
+      chat: vi.fn(async () => {
+        const e = calls.shift();
+        if (e) throw e;
+        return {
+          content: 'ok',
+          toolCalls: [],
+          finishReason: 'stop' as const,
+          usage: { inputTokens: 1, outputTokens: 1 },
+          model: 'm',
+          latencyMs: 1,
+          estimatedCostUsd: 0,
+        };
+      }),
+    };
+    const seen: number[] = [];
+    const r = await new RetryingProvider(inner, {
+      maxAttempts: 4,
+      baseDelayMs: 1,
+      maxDelayMs: 20_000,
+      sleep: async () => {},
+      random: () => 1,
+      onRetry: (i) => seen.push(i.waitMs),
+    }).chat({ profile: 'fast', messages: [], maxOutputTokens: 1 });
+    expect(r.attempts).toBe(3);
+    expect(r.waitedMs).toBe(10_000);
+    expect(seen).toEqual([5000, 5000]);
+  });
+});

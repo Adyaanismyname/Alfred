@@ -73,6 +73,15 @@ export const approvalEnv = z.object({
   APPROVAL_GRANT_TTL_MINUTES: z.coerce.number().positive().default(15),
 });
 
+/** How the chat agent is assembled. The defaults are what the live evaluation (`pnpm eval:live`) supports. */
+export const agentArchEnv = z.object({
+  AGENT_ANSWER_MODE: z.enum(['structured', 'natural']).default('structured'),
+  AGENT_TOOL_MODE: z.enum(['all', 'catalog']).default('all'),
+  AGENT_RECENT_ACTIONS: bool.default(false),
+  /** Reasoning models only (GPT-OSS). Unset = the provider default. */
+  AGENT_REASONING_EFFORT: z.enum(['low', 'medium', 'high']).optional(),
+});
+
 export const databaseEnv = z.object({ DATABASE_URL: z.string().min(1) });
 
 export const groqEnv = z.object({

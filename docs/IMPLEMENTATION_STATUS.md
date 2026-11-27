@@ -17,6 +17,14 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
 
+## Agent architecture audit (see [AGENT_AUDIT.md](./AGENT_AUDIT.md))
+
+Evidence tooling shipped: per-call retry/wait, `finish_reason`, provider rate-limit headers and LLM failure causes are
+recorded; `GET /v1/diagnostics/llm` summarises model usage, stage latency and failures from production data. Architecture
+options are switchable by env and measured by a real-model suite, `pnpm eval:live` (30 WhatsApp-style scenarios, dev and
+held-out, outcome-based scoring, 7 variants). The keyword tool router and the rule-heavy prompt were removed. **No real-model
+number exists yet**: the baseline needs a Groq key and about 450k tokens per variant.
+
 ## Single-user + WhatsApp-first assistant (this change; details in [WHATSAPP.md](./WHATSAPP.md))
 
 **Single user by construction.** The `users` table and every `userId` column are gone (migration

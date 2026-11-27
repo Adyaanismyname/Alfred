@@ -271,13 +271,18 @@ dbDescribe('task engine (real Postgres)', () => {
       for (let i = 0; i < 200 && (await status(task.id)) !== 'RUNNING'; i++)
         await new Promise((r) => setTimeout(r, 10));
       expect(await status(task.id)).toBe('RUNNING');
-      // the reaper decides w-slow is dead and gives the task back
-      await prisma.task.update({
-        where: { id: task.id },
-        data: { heartbeatAt: new Date(Date.now() - 3_600_000) },
-      });
+      // the reaper decides w-slow is dead and gives the task back. The live worker's own heartbeat can land between
+      // back-dating it and the reaper's check, so retry until the stale state is observed.
       const reaper = new Reaper(prisma, tasks, { t: slow }, { staleMs: 1000 });
-      expect((await reaper.recoverStale()).requeued).toBe(1);
+      let requeued = 0;
+      for (let i = 0; i < 20 && requeued === 0; i++) {
+        await prisma.task.update({
+          where: { id: task.id },
+          data: { heartbeatAt: new Date(Date.now() - 3_600_000) },
+        });
+        requeued = (await reaper.recoverStale()).requeued;
+      }
+      expect(requeued).toBe(1);
       await new Promise((r) => setTimeout(r, 150)); // several heartbeat ticks: w-slow notices it lost the lease
       release();
       await first;

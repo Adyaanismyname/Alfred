@@ -10,6 +10,7 @@ import {
   upsertBriefing,
 } from '@alfred/scheduler';
 import { formatLocal } from '@alfred/toolkit';
+import { listRecentActions } from '@alfred/database';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
 
 export interface AssistantToolDeps {
@@ -87,15 +88,11 @@ export function registerAssistantTools(
         .string()
         .max(40)
         .optional()
-        .describe(
-          "When it is due: 2026-12-01T17:00 (the owner's local time) or an ISO time with a UTC offset",
-        ),
+        .describe('2026-12-01T17:00 (owner local time) or ISO with UTC offset'),
       reminders: z
         .enum(['standard', 'at_due', 'none'])
         .default('standard')
-        .describe(
-          'standard: a day before, two hours before and at the time. at_due: only at the time. Overdue items are always followed up.',
-        ),
+        .describe('standard: day before, 2h before, at the time. at_due: only at the time.'),
     }),
     output: z.object({
       created: z.boolean(),
@@ -137,7 +134,7 @@ export function registerAssistantTools(
     name: 'responsibility_list',
     title: 'List responsibilities and reminders',
     input: z.object({
-      status: z.enum(['OPEN', 'DONE', 'DROPPED']).default('OPEN'),
+      status: z.enum(['OPEN', 'DONE', 'DROPPED', 'ALL']).default('OPEN'),
       limit: z.number().int().min(1).max(100).default(50),
     }),
     output: z.object({ items: z.array(respShape), count: z.number() }),
@@ -149,15 +146,15 @@ export function registerAssistantTools(
 
   defineTool(server, deps, {
     name: 'responsibility_update',
-    title: 'Complete, drop, snooze or reschedule a responsibility',
+    title: 'Complete, drop, snooze, reschedule or reopen a responsibility',
     input: z.object({
       id: z.string().uuid(),
-      action: z.enum(['complete', 'drop', 'snooze', 'reschedule']),
+      action: z.enum(['complete', 'drop', 'snooze', 'reschedule', 'reopen']),
       until: z
         .string()
         .max(40)
         .optional()
-        .describe('snooze: when to remind next; reschedule: the new due time'),
+        .describe('snooze: next reminder; reschedule: new due time; reopen: optional new due time'),
     }),
     output: z.object({ ok: z.boolean(), note: z.string() }),
     handler: async ({ id, action, until }) => {
@@ -171,12 +168,60 @@ export function registerAssistantTools(
               ? await resp.drop(id)
               : action === 'snooze'
                 ? await resp.snooze(id, until!)
-                : await resp.reschedule(id, until!);
-        return { ok, note: ok ? 'updated' : 'no open responsibility with that id' };
+                : action === 'reopen'
+                  ? await resp.reopen(id, until)
+                  : await resp.reschedule(id, until!);
+        return {
+          ok,
+          note: ok
+            ? 'updated'
+            : action === 'reopen'
+              ? 'no done or dropped responsibility with that id'
+              : 'no open responsibility with that id',
+        };
       } catch (e) {
         if (e instanceof ResponsibilityError) throw new ToolInputError(e.message);
         throw e;
       }
+    },
+  });
+
+  defineTool(server, deps, {
+    name: 'action_history',
+    title: 'What Alfred did recently',
+    input: z.object({
+      sinceHours: z.number().int().min(1).max(720).default(72),
+      tool: z.string().max(80).optional(),
+      limit: z.number().int().min(1).max(50).default(20),
+    }),
+    output: z.object({
+      actions: z.array(
+        z.object({
+          at: z.string(),
+          atLocal: z.string(),
+          tool: z.string(),
+          args: z.unknown(),
+          status: z.string(),
+          result: z.unknown(),
+        }),
+      ),
+    }),
+    handler: async ({ sinceHours, tool, limit }) => {
+      const writes = deps.registry
+        .all()
+        .filter((p) => !p.readOnly && p.risk !== 'restricted' && (!tool || p.name === tool))
+        .map((p) => p.name);
+      const rows = await listRecentActions(a.prisma, { tools: writes, sinceHours, limit });
+      return {
+        actions: rows.map((r) => ({
+          at: r.at.toISOString(),
+          atLocal: formatLocal(r.at, tz),
+          tool: r.tool,
+          args: r.args,
+          status: r.status.toLowerCase(),
+          result: r.result,
+        })),
+      };
     },
   });
 

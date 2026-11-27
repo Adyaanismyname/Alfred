@@ -17,7 +17,8 @@
     "demo": "pnpm --filter @alfred/agent-worker demo",
     "check:deps": "node scripts/check-deps.mjs",
     "eval": "pnpm --filter @alfred/evals eval",
-    "whatsapp:link": "node scripts/whatsapp-link.mjs"
+    "whatsapp:link": "node scripts/whatsapp-link.mjs",
+    "eval:live": "vitest run -c vitest.live.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
