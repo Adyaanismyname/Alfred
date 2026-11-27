@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AgentLimits, type AgentEvent } from '@alfred/contracts';
+import { LlmError } from '@alfred/llm-provider';
 import { ScriptedProvider, type ScriptStep } from '@alfred/llm-provider/testing';
 import { DefaultPermissionEngine, issueGrant, ToolPolicyRegistry } from '@alfred/permissions';
 import {
@@ -629,5 +630,49 @@ describe('reliability can be disabled for A/B evaluation only', () => {
     const out = await run('emails?');
     expect(out).toMatchObject({ status: 'completed', text: 'You have 9 emails.' });
     expect(llm.requests[0]!.tools!.map((t) => t.name)).not.toContain('submit_answer');
+  });
+});
+
+describe('natural-reply mode is coherent end to end', () => {
+  it('its system prompt never tells the model to call a tool that is not offered', async () => {
+    const natural = defaultSystemPrompt('Asia/Karachi', NOW, undefined, { answerMode: 'natural' });
+    expect(natural).not.toMatch(/submit_answer/);
+    expect(natural).not.toMatch(/evidence id/i);
+    expect(defaultSystemPrompt('Asia/Karachi', NOW)).toMatch(/submit_answer/);
+    // and the default prompt the loop builds for itself follows the mode too
+    const { run, llm } = setup([{ text: 'hey!' }], new World({}), {
+      reliability: { answerMode: 'natural' },
+    });
+    await run('hi', { systemPrompt: undefined });
+    expect(llm.requests[0]!.tools!.map((t) => t.name)).not.toContain('submit_answer');
+    expect(JSON.stringify(llm.requests[0]!.messages[0])).not.toMatch(/submit_answer/);
+  });
+
+  it('recovers when the model service rejects a response (e.g. a tool call that does not exist), within a bound', async () => {
+    const rejected = () => ({
+      error: new LlmError(
+        'provider rejected request (400): tool call validation failed',
+        'bad_request',
+        { status: 400, retryable: false },
+      ),
+    });
+    const ok = setup([rejected(), { text: 'here you go' }], new World({}), {
+      reliability: { answerMode: 'natural' },
+    });
+    const r1 = await ok.run('hi');
+    expect(r1.status).toBe('completed');
+    expect(JSON.stringify(ok.llm.requests[1]!.messages.at(-1))).toMatch(
+      /rejected your last response/,
+    );
+    expect(ok.events.some((e) => e.type === 'llm.failed' && /recovered/.test(e.message))).toBe(
+      true,
+    );
+
+    const bad = setup([rejected(), rejected(), rejected()], new World({}), {
+      reliability: { answerMode: 'natural' },
+    });
+    const r2 = await bad.run('hi');
+    expect(r2).toMatchObject({ status: 'failed', reason: 'llm_bad_request' });
+    expect(bad.events.filter((e) => e.type === 'llm.failed')).toHaveLength(3);
   });
 });

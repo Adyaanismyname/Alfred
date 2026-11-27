@@ -298,7 +298,9 @@ async function buildInitialMessages(
     catalog = buildCatalog(offered);
   }
   const system = [
-    defaultSystemPrompt(d.timezone, new Date(), d.persona),
+    defaultSystemPrompt(d.timezone, new Date(), d.persona, {
+      answerMode: arch.answerMode,
+    }),
     d.styleNote,
     catalog,
     actions,

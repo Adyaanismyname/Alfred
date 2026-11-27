@@ -140,7 +140,14 @@ export class Stack {
       memories,
       timezone: TZ,
       persona: variant.prompt === 'legacy' ? CHAT_PERSONA_LEGACY : CHAT_PERSONA,
-      styleNote: variant.prompt === 'legacy' ? CHAT_STYLE_LEGACY : CHAT_STYLE,
+      // The legacy text tells the model to call submit_answer; in natural mode that tool is not offered, so the
+      // instruction would make the model call a tool that does not exist. Drop only those lines.
+      styleNote:
+        variant.prompt === 'legacy'
+          ? CHAT_STYLE_LEGACY.split('\n')
+              .filter((l) => variant.answerMode === 'structured' || !/submit_answer/.test(l))
+              .join('\n')
+          : CHAT_STYLE,
       architecture: {
         answerMode: variant.answerMode,
         toolMode: variant.toolMode,
