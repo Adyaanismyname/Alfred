@@ -35,7 +35,7 @@ export function registerTools(
     name: 'system_get_time',
     title: 'Current time',
     input: z.object({
-      timezone: z.string().optional().describe('IANA timezone; defaults to the user timezone'),
+      timezone: z.string().optional(),
     }),
     output: z.object({ utc: z.string(), local: z.string(), timezone: z.string() }),
     handler: async ({ timezone }) => {
@@ -88,11 +88,11 @@ export function registerTools(
     title: 'Date maths',
     input: z.object({
       op: z.enum(['add', 'diff', 'weekday', 'start_of_day']),
-      from: z.string().min(8).max(40).describe('ISO 8601 date or date-time'),
-      to: z.string().min(8).max(40).optional().describe('required for diff'),
-      amount: z.number().optional().describe('required for add (may be negative)'),
-      unit: z.enum(['days', 'hours', 'minutes']).optional().describe('required for add'),
-      timezone: z.string().optional().describe('IANA zone; defaults to the user timezone'),
+      from: z.string().min(8).max(40),
+      to: z.string().min(8).max(40).optional(),
+      amount: z.number().optional(),
+      unit: z.enum(['days', 'hours', 'minutes']).optional(),
+      timezone: z.string().optional(),
     }),
     output: z.object({
       utc: z.string().optional(),

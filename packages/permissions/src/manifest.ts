@@ -11,7 +11,7 @@ import type { ToolDef } from './manifest-integrations.js';
 const defs: ToolDef[] = [
   {
     name: 'system_get_time',
-    description: 'Current time in UTC and in the user timezone.',
+    description: 'Current time in UTC and the owner timezone.',
     risk: 'read',
     idempotency: 'naturally_idempotent',
   },
@@ -32,14 +32,14 @@ const defs: ToolDef[] = [
   {
     name: 'memory_search',
     description:
-      'Search stored memories (preferences, projects, contacts, rules). Returns confirmed and proposed items, each marked with its status and source.',
+      'Search stored memories (preferences, contacts, rules). Marks each as confirmed or proposed.',
     risk: 'read',
     idempotency: 'naturally_idempotent',
   },
   {
     name: 'memory_propose',
     description:
-      'Propose a memory about the user. It is stored as UNCONFIRMED until the user confirms it; never treat it as fact.',
+      'Save something about the owner as an UNCONFIRMED memory; never treat it as fact until confirmed.',
     risk: 'internal_write',
     readOnly: false,
     idempotency: 'key_required',

@@ -97,7 +97,16 @@ export type AgentEvent =
       outputTokens: number;
       latencyMs: number;
       costUsd: number;
+      finishReason?: string;
+      /** Calls needed for this response (1 = none retried) and total time spent waiting between them. */
+      attempts?: number;
+      waitedMs?: number;
+      /** Provider rate-limit state after this call. */
+      remainingTokens?: number;
+      remainingRequests?: number;
+      resetTokensMs?: number;
     }
+  | { type: 'llm.failed'; runId: string; kind: string; status?: number; message: string }
   | { type: 'tool.requested'; runId: string; toolCallId: string; tool: string }
   | { type: 'tool.denied'; runId: string; toolCallId: string; tool: string; reason: string }
   | {

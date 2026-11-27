@@ -1,0 +1,281 @@
+import type { AddressInfo } from 'node:net';
+import { AgentLimits } from '@alfred/contracts';
+import type { PrismaClient } from '@alfred/database';
+import type { GatewayTool, ToolCallRequest, ToolCallResult, ToolGateway } from '@alfred/agent-core';
+import type { LlmProvider } from '@alfred/llm-provider';
+import { McpToolClient } from '@alfred/mcp-client';
+import { ConversationService, MemoryService } from '@alfred/memory';
+import { createLogger } from '@alfred/observability';
+import { DefaultPermissionEngine, defaultRegistry } from '@alfred/permissions';
+import {
+  ApprovalService,
+  CHAT_PERSONA,
+  CHAT_PERSONA_LEGACY,
+  CHAT_STYLE,
+  CHAT_STYLE_LEGACY,
+  createAgentRunHandler,
+  RunService,
+  TaskService,
+} from '@alfred/task-engine';
+import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
+import { describeApproval, matchApprovalIntent } from '../../packages/whatsapp/src/index.js';
+import type { Variant } from './variants.js';
+
+export const TZ = 'Asia/Karachi';
+const SECRET = 'e'.repeat(40);
+const TOKEN = 't'.repeat(40);
+
+export interface TurnRecord {
+  user: string;
+  /** What the owner would have seen on WhatsApp (answer, or the approval request). */
+  reply: string | null;
+  runStatus: string;
+  failure?: string;
+  toolCalls: Array<{ tool: string; args: unknown; status: string; outcome: string | null }>;
+  pending: Array<{ tool: string; args: unknown }>;
+  /** Plain-text of every tool result in this turn (for grounding checks). */
+  toolResults: string[];
+  llmCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  llmMs: number;
+  retries: number;
+  /** Times the harness's own checks bounced the model's answer back (wasted calls; shows when checks fight the model). */
+  harnessRejections: number;
+  turnMs: number;
+  /** Who decided: the model, or the approval matcher (a yes/no answered a pending request). */
+  decidedBy: 'model' | 'approval-matcher';
+}
+
+/** Wraps the real MCP client: hides tools for a variant and can make a tool fail N times (fault injection). */
+class FaultyGateway implements ToolGateway {
+  constructor(
+    private readonly inner: ToolGateway,
+    private readonly hide: Set<string>,
+    readonly faults: Map<string, number>,
+  ) {}
+  async listTools(): Promise<GatewayTool[]> {
+    return (await this.inner.listTools()).filter((t) => !this.hide.has(t.name));
+  }
+  async callTool(req: ToolCallRequest): Promise<ToolCallResult> {
+    const left = this.faults.get(req.name) ?? 0;
+    if (left > 0) {
+      this.faults.set(req.name, left - 1);
+      return { isError: true, data: { error: 'internal_error', message: 'the tool failed' } };
+    }
+    return this.inner.callTool(req);
+  }
+}
+
+export interface StackOptions {
+  llm: LlmProvider;
+  variant: Variant;
+  prisma: PrismaClient;
+  /** Retries are counted by wrapping the provider; pass the same callback to RetryingProvider. */
+  onRetry?: () => void;
+}
+
+/** The production path, minus the WhatsApp transport: real MCP tools, real database, real handler, real history. */
+export class Stack {
+  private constructor(
+    readonly prisma: PrismaClient,
+    readonly runs: RunService,
+    readonly approvals: ApprovalService,
+    readonly memories: MemoryService,
+    private readonly handler: ReturnType<typeof createAgentRunHandler>,
+    private readonly gateway: FaultyGateway,
+    private readonly close: () => Promise<void>,
+    private readonly retries: { n: number },
+  ) {}
+
+  static async create(o: StackOptions): Promise<Stack> {
+    const { prisma, variant } = o;
+    await prisma.setting.upsert({
+      where: { key: 'whatsapp.link' },
+      create: { key: 'whatsapp.link', value: { state: 'ready' } },
+      update: { value: { state: 'ready' } },
+    });
+    const memories = new MemoryService(prisma);
+    const srv = createMcpHttpServer({
+      authToken: TOKEN,
+      approvalSecret: SECRET,
+      allowedHosts: ['127.0.0.1'],
+      defaultTimezone: TZ,
+      log: createLogger({ service: 'eval', level: 'silent' }),
+      demoTools: false,
+      memory: { memory: memories },
+      assistant: { prisma, timezone: TZ, thirdParty: { dailyLimit: 50 } },
+    });
+    const port = await new Promise<number>((r) =>
+      srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),
+    );
+    const client = new McpToolClient({
+      url: `http://127.0.0.1:${port}/mcp`,
+      token: TOKEN,
+      toolCacheMs: 0,
+    });
+    const gateway = new FaultyGateway(client, new Set(variant.hideTools ?? []), new Map());
+    // Stand-in for the WhatsApp gateway process: hands third-party messages over so the send tool can report "sent".
+    const pump = setInterval(() => {
+      void prisma.channelOutbound
+        .updateMany({
+          where: { status: 'PENDING', recipient: { not: null } },
+          data: { status: 'SENT', sentAt: new Date(), providerMessageId: 'eval' },
+        })
+        .catch(() => undefined);
+    }, 100);
+
+    const tasks = new TaskService(prisma);
+    const approvals = new ApprovalService(prisma, tasks, { secret: SECRET });
+    const retries = { n: 0 };
+    const handler = createAgentRunHandler({
+      prisma,
+      llm: o.llm,
+      tools: gateway,
+      approvals,
+      registry: defaultRegistry,
+      permissions: new DefaultPermissionEngine(defaultRegistry, SECRET),
+      limits: AgentLimits.parse({ maxIterations: 12, maxToolCalls: 24, maxCostUsd: 100 }),
+      conversations: new ConversationService(prisma),
+      memories,
+      timezone: TZ,
+      persona: variant.prompt === 'legacy' ? CHAT_PERSONA_LEGACY : CHAT_PERSONA,
+      styleNote: variant.prompt === 'legacy' ? CHAT_STYLE_LEGACY : CHAT_STYLE,
+      architecture: {
+        answerMode: variant.answerMode,
+        toolMode: variant.toolMode,
+        recentActions: variant.recentActions,
+        reasoningEffort: variant.reasoningEffort,
+      },
+    });
+    return new Stack(
+      prisma,
+      new RunService(prisma, tasks),
+      approvals,
+      memories,
+      handler,
+      gateway,
+      async () => {
+        clearInterval(pump);
+        await client.close();
+        await srv.close();
+      },
+      retries,
+    );
+  }
+
+  /** Make `tool` fail for its next `times` calls. */
+  failNext(tool: string, times = 1) {
+    this.gateway.faults.set(tool, times);
+  }
+
+  async shutdown() {
+    await this.close();
+  }
+
+  private async runHandler(runId: string) {
+    const task = await this.prisma.task.findFirstOrThrow({ where: { runId } });
+    return this.handler.run({
+      task,
+      attempt: 1,
+      signal: new AbortController().signal,
+      event: async () => undefined,
+    });
+  }
+
+  /** One owner message, processed exactly as the WhatsApp channel would: an answer to a pending request, or a new run. */
+  async say(text: string): Promise<TurnRecord> {
+    const t0 = Date.now();
+    const since = new Date(t0 - 1);
+    const pendingNow = await this.prisma.approval.findMany({
+      where: { status: 'PENDING', promptedAt: { not: null } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const intent = pendingNow.length ? matchApprovalIntent(text) : null;
+    let runId: string;
+    let decidedBy: TurnRecord['decidedBy'] = 'model';
+    if (intent && pendingNow.length === 1) {
+      decidedBy = 'approval-matcher';
+      const a = pendingNow[0]!;
+      await this.approvals.decide(a.id, intent.decision, 'whatsapp');
+      runId = a.runId;
+    } else {
+      const r = await this.runs.start({ message: text, origin: 'whatsapp', profile: 'chat' });
+      runId = r.runId;
+    }
+    const outcome = await this.runHandler(runId);
+
+    let reply: string | null = null;
+    let failure: string | undefined;
+    if (outcome.status === 'succeeded') {
+      reply =
+        (
+          await this.prisma.message.findFirst({
+            where: { runId, role: 'ASSISTANT' },
+            orderBy: { seq: 'desc' },
+          })
+        )?.content ?? null;
+    } else if (outcome.status === 'waiting_approval') {
+      const fresh = await this.prisma.approval.findMany({
+        where: { runId, status: 'PENDING', promptedAt: null },
+      });
+      reply = fresh
+        .map((a) =>
+          describeApproval({
+            tool: a.tool,
+            account: a.account,
+            args: a.args,
+            preview: a.preview,
+            expiresAt: a.expiresAt,
+          }),
+        )
+        .join('\n\n');
+      await this.prisma.approval.updateMany({
+        where: { runId, promptedAt: null },
+        data: { promptedAt: new Date() },
+      });
+    } else if (outcome.status === 'failed') failure = outcome.error;
+
+    const calls = await this.prisma.toolCall.findMany({
+      where: { runId, createdAt: { gt: since } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const pending = await this.prisma.approval.findMany({ where: { runId, status: 'PENDING' } });
+    const usage = await this.prisma.modelUsage.findMany({ where: { runId, at: { gt: since } } });
+    const toolMsgs = await this.prisma.runMessage.findMany({ where: { runId, role: 'tool' } });
+    const events = await this.prisma.taskEvent.findMany({
+      where: { type: 'agent.llm', at: { gt: since } },
+    });
+    const checks = await this.prisma.taskEvent.findMany({
+      where: { type: 'agent.answer.checked', at: { gt: since } },
+    });
+    const run = await this.prisma.agentRun.findUniqueOrThrow({ where: { id: runId } });
+    return {
+      user: text,
+      reply,
+      runStatus: run.status,
+      failure,
+      toolCalls: calls.map((c) => ({
+        tool: c.tool,
+        args: c.args,
+        status: c.status,
+        outcome: c.outcome,
+      })),
+      pending: pending.map((p) => ({ tool: p.tool, args: p.args })),
+      toolResults: toolMsgs.map((m) => m.content ?? ''),
+      llmCalls: usage.length,
+      inputTokens: usage.reduce((n, u) => n + u.inputTokens, 0),
+      outputTokens: usage.reduce((n, u) => n + u.outputTokens, 0),
+      llmMs: usage.reduce((n, u) => n + u.latencyMs, 0),
+      retries:
+        events.reduce(
+          (n, e) => n + Math.max(0, ((e.data as { attempts?: number } | null)?.attempts ?? 1) - 1),
+          0,
+        ) + this.retries.n,
+      harnessRejections: checks.filter((c) => (c.data as { ok?: boolean } | null)?.ok === false)
+        .length,
+      turnMs: Date.now() - t0,
+      decidedBy,
+    };
+  }
+}

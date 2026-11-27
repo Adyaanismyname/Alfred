@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import {
+  agentArchEnv,
   agentLimitsEnv,
   approvalEnv,
   baseEnv,
@@ -42,6 +43,7 @@ const env = parseEnv(
     .extend(mcpClientEnv.shape)
     .extend(approvalEnv.shape)
     .extend(agentLimitsEnv.shape)
+    .extend(agentArchEnv.shape)
     .extend(groqEnv.shape)
     .extend({
       REDIS_URL: z.string().min(1),
@@ -115,7 +117,13 @@ async function main() {
     }
   } else
     log.warn('tool-calling support is NOT probed at startup (set GROQ_PROBE_TOOLS=true to verify)');
-  const llm = new RetryingProvider(groq, { maxAttempts: 4, baseDelayMs: 500, maxDelayMs: 20_000 });
+  const llm = new RetryingProvider(groq, {
+    maxAttempts: 4,
+    baseDelayMs: 500,
+    maxDelayMs: 20_000,
+    // A rate-limit wait must be visible: it looks exactly like a slow model from the outside.
+    onRetry: (i) => log.warn(i, 'LLM call retrying'),
+  });
 
   const tools = new McpToolClient({
     url: env.MCP_SERVER_URL,
@@ -140,6 +148,12 @@ async function main() {
       conversations: new ConversationService(prisma),
       memories: new MemoryService(prisma, { onWarn: (m, c) => log.warn(c, m) }),
       timezone: env.USER_TIMEZONE,
+      architecture: {
+        answerMode: env.AGENT_ANSWER_MODE,
+        toolMode: env.AGENT_TOOL_MODE,
+        recentActions: env.AGENT_RECENT_ACTIONS,
+        reasoningEffort: env.AGENT_REASONING_EFFORT,
+      },
       persona: CHAT_PERSONA,
       styleNote: CHAT_STYLE,
       log,

@@ -6,3 +6,4 @@ export * from './evidence.js';
 export * from './grounding.js';
 export * from './answer.js';
 export * from './routing.js';
+export * from './catalog.js';

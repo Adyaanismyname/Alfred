@@ -212,6 +212,90 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
     expect(answer).toMatch(/demo send note, but I couldn't confirm it actually went through/);
   });
 
+  it('diagnostics report per-model usage, stage latency and LLM failures without any message text', async () => {
+    const run = await prisma.agentRun.create({
+      data: {
+        correlationId: 'c',
+        origin: 'whatsapp',
+        profile: 'chat',
+        status: 'FAILED',
+        failureReason: 'llm_rate_limit',
+      },
+    });
+    await prisma.modelUsage.createMany({
+      data: [
+        {
+          runId: run.id,
+          provider: 'groq',
+          model: 'openai/gpt-oss-120b',
+          inputTokens: 4000,
+          outputTokens: 300,
+          estimatedCostUsd: 0,
+          latencyMs: 900,
+        },
+        {
+          runId: run.id,
+          provider: 'groq',
+          model: 'openai/gpt-oss-120b',
+          inputTokens: 5000,
+          outputTokens: 2048,
+          estimatedCostUsd: 0,
+          latencyMs: 4100,
+        },
+      ],
+    });
+    const task = await prisma.task.create({
+      data: { type: 'agent.run', payload: {}, correlationId: 'c' },
+    });
+    await prisma.taskEvent.createMany({
+      data: [
+        {
+          taskId: task.id,
+          type: 'agent.llm',
+          data: {
+            model: 'm',
+            attempts: 3,
+            waitedMs: 30000,
+            finishReason: 'length',
+            remainingTokens: 120,
+          },
+        },
+        {
+          taskId: task.id,
+          type: 'agent.llm.failed',
+          data: { kind: 'rate_limit', status: 429, message: 'rate limited' },
+        },
+      ],
+    });
+    const r = await api('GET', '/v1/diagnostics/llm?hours=24');
+    expect(r.status).toBe(200);
+    const d = await json(r);
+    expect(
+      d.modelUsage.find((m: { model: string }) => m.model === 'openai/gpt-oss-120b'),
+    ).toMatchObject({
+      model: 'openai/gpt-oss-120b',
+      calls: 2,
+      maxIn: 5000,
+      maxOut: 2048,
+    });
+    expect(d.runs.find((x: { profile: string }) => x.profile === 'chat')).toMatchObject({
+      status: 'FAILED',
+      n: 1,
+    });
+    expect(d.runFailures).toContainEqual({ reason: 'llm_rate_limit', n: 1 });
+    expect(d.llmEvents[0]).toMatchObject({
+      retriedCalls: 1,
+      totalWaitedMs: 30000,
+      truncatedByTokenLimit: 1,
+      minRemainingTokens: 120,
+    });
+    expect(d.recentLlmFailures).toContainEqual(
+      expect.objectContaining({ kind: 'rate_limit', status: 429 }),
+    );
+    expect(JSON.stringify(d)).not.toMatch(/content/);
+    expect((await api('GET', '/v1/diagnostics/llm?hours=9999')).status).toBe(400);
+  });
+
   it('cancel and event timeline endpoints work; reconcile refuses tasks that are not awaiting it', async () => {
     const r = await json(await api('POST', '/v1/runs', { message: 'never runs' }));
     const c = await api('POST', `/v1/tasks/${r.taskId}/cancel`);

@@ -16,6 +16,7 @@ import {
   type LlmToolCall,
   type ModelProfile,
   type Pricing,
+  type RateLimitInfo,
 } from './index.js';
 
 export interface GroqProviderConfig {
@@ -58,6 +59,39 @@ export function toGroqMessages(messages: LlmMessage[]): unknown[] {
         return { role: m.role, content: m.content };
     }
   });
+}
+
+/** "7.66s", "2m59.56s", "120ms" -> milliseconds. */
+export function parseResetDuration(v: string | null | undefined): number | undefined {
+  if (!v) return undefined;
+  let total = 0;
+  let seen = false;
+  for (const m of v.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)) {
+    seen = true;
+    const n = Number(m[1]);
+    total +=
+      m[2] === 'ms' ? n : m[2] === 's' ? n * 1000 : m[2] === 'm' ? n * 60_000 : n * 3_600_000;
+  }
+  return seen ? Math.round(total) : undefined;
+}
+
+export function parseRateLimit(
+  h: { get(name: string): string | null } | undefined,
+): RateLimitInfo | undefined {
+  if (!h) return undefined;
+  const num = (k: string) => {
+    const v = Number(h.get(k));
+    return h.get(k) !== null && Number.isFinite(v) ? v : undefined;
+  };
+  const r: RateLimitInfo = {
+    limitRequests: num('x-ratelimit-limit-requests'),
+    remainingRequests: num('x-ratelimit-remaining-requests'),
+    limitTokens: num('x-ratelimit-limit-tokens'),
+    remainingTokens: num('x-ratelimit-remaining-tokens'),
+    resetRequestsMs: parseResetDuration(h.get('x-ratelimit-reset-requests')),
+    resetTokensMs: parseResetDuration(h.get('x-ratelimit-reset-tokens')),
+  };
+  return Object.values(r).some((v) => v !== undefined) ? r : undefined;
 }
 
 export function classifyGroqError(e: unknown): LlmError {
@@ -124,6 +158,7 @@ export class GroqProvider implements LlmProvider {
       messages: toGroqMessages(req.messages),
       max_completion_tokens: req.maxOutputTokens,
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...(req.reasoningEffort ? { reasoning_effort: req.reasoningEffort } : {}),
       ...(req.tools?.length
         ? {
             tools: req.tools.map((t) => ({
@@ -150,7 +185,8 @@ export class GroqProvider implements LlmProvider {
   }
 
   private async complete(body: Record<string, unknown>, opts: LlmCallOptions) {
-    const r = (await this.client.chat.completions.create(body, { signal: opts.signal })) as {
+    const { data, headers } = await this.send(body, opts);
+    const r = data as {
       choices: Array<{
         finish_reason: string | null;
         message: {
@@ -160,6 +196,7 @@ export class GroqProvider implements LlmProvider {
       }>;
       usage?: Usage;
     };
+    const rateLimit = parseRateLimit(headers);
     const choice = r.choices[0];
     if (!choice)
       throw new LlmError('provider returned no choices', 'invalid_response', { retryable: false });
@@ -176,7 +213,28 @@ export class GroqProvider implements LlmProvider {
         inputTokens: r.usage?.prompt_tokens ?? 0,
         outputTokens: r.usage?.completion_tokens ?? 0,
       },
+      ...(rateLimit ? { rateLimit } : {}),
     };
+  }
+
+  /** The SDK call, also returning response headers (rate-limit state) when the client can provide them. */
+  private async send(
+    body: Record<string, unknown>,
+    opts: LlmCallOptions,
+  ): Promise<{ data: unknown; headers?: { get(name: string): string | null } }> {
+    const p = this.client.chat.completions.create(body, {
+      signal: opts.signal,
+    }) as Promise<unknown> & {
+      withResponse?: () => Promise<{
+        data: unknown;
+        response: { headers: { get(n: string): string | null } };
+      }>;
+    };
+    if (typeof p.withResponse === 'function') {
+      const { data, response } = await p.withResponse();
+      return { data, headers: response.headers };
+    }
+    return { data: await p };
   }
 
   private async stream(body: Record<string, unknown>, opts: LlmCallOptions) {

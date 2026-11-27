@@ -46,6 +46,10 @@ Update the status file at the end of every milestone.
 - Owner-only: every inbound message passes `authorize()` before anything is stored. Approvals by chat are decided by
   deterministic code (`intent.ts`), never by a model; only a message that is entirely a yes/no counts. Never widen it.
 - Nothing is sent to WhatsApp inline: always enqueue into `channel_outbound` (idempotent key). Only the owner's chat is a recipient.
+- **Intelligence belongs to the model; the harness enforces.** Do not add keyword/regex routing, special-case conversational
+  rules, per-phrase handlers or response templates to fix one bad conversation (docs/AGENT_AUDIT.md says why). Fix the
+  context, the tools or the prompt principles, and prove it with `pnpm eval:live` (dev scenarios to tune, held-out to
+  confirm). Deterministic code is for authorization, validation, scheduling, idempotency, limits and verification.
 - Reliability is architecture (`docs/RELIABILITY.md`): never loosen `grounding.ts` or the answer flow to make a
   model "pass". Run `pnpm test` (the 60-task oracle must stay at 100%) and, with a key, `pnpm eval`.
 - Tool contracts: structured output with a declared `outputSchema`, and every instant returned in UTC AND local time
