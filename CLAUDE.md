@@ -1,0 +1,52 @@
+# Alfred – working notes for Claude Code sessions
+
+Read `docs/IMPLEMENTATION_STATUS.md` first (what is done/verified/next), then `docs/ARCHITECTURE.md`.
+Update the status file at the end of every milestone.
+
+## Commands (use Node 24: `source ~/.nvm/nvm.sh && nvm use 24`)
+
+- `pnpm build` – `tsc -b` over every project reference (this is the typecheck)
+- `pnpm lint` · `pnpm test` (Vitest, runs TS sources through aliases; no build needed)
+- `pnpm db:generate` / `pnpm db:migrate` – Prisma (needs `DATABASE_URL`). New migration without a TTY:
+  `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script > <dir>/migration.sql`, then `migrate deploy`
+- `eval "$(./infrastructure/deployment/test-db.sh)"` then `pnpm test` runs the DB/Redis suites (never your real DB)
+- `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis mcp-server`
+
+## Rules that must not erode
+
+- Core (`agent-core`, `permissions`, `contracts`) must not import NestJS, Telegram, React, Prisma
+  or a concrete LLM provider. Infrastructure plugs in through ports.
+- **Policy lives in `packages/permissions/src/manifest.ts`.** Never derive authorization from MCP
+  descriptions/annotations. A tool without a manifest entry must stay unusable.
+- Account for an approval is derived by `accountFor(policy, args)` on BOTH sides. Never pass an
+  account separately.
+- Tool results/emails/web content are untrusted data. They are wrapped (`untrusted: true`) and
+  can never change permissions. Keep it that way when adding integrations.
+- Side-effecting tools are never auto-retried. Unknown outcome => reconcile, don't repeat.
+- No hardcoded model names or prices (env only). No fabricated integration data: demo/mock code
+  is labelled as such (`demo_` tools, `ScriptedProvider`).
+- Never log tokens, cookies, message bodies (see `packages/observability` redaction).
+- Pin exact dependency versions; Prisma stays on 7.10.x (npm `latest` is an 8.0 RC).
+- pnpm blocks dependency install scripts: `allowBuilds` in `pnpm-workspace.yaml` is an explicit
+  allowlist (`@scarf/scarf` telemetry is denied on purpose).
+
+- Task state changes go through `TaskService.transition/requeue` only (guarded UPDATEs + events + outbox).
+  Never set `Task.status` directly. Queue delivery only via the outbox, never `queue.add` from a request.
+- A side-effecting tool call must be journaled BEFORE execution (`RunJournal`); never add a code path that
+  re-executes one after a crash. Unknown outcome => `RECONCILIATION_REQUIRED`.
+- Anything returned by the API must use explicit `select`s: approval grants/nonces are never exposed.
+- Don't throw inside a Prisma `$transaction` after writing something you want to keep (it rolls back).
+
+## Gotchas learned
+
+- Node 23 breaks Prisma's preinstall; use Node 22.12+/24.
+- MCP v2: `createMcpHandler` is stateless (fresh `McpServer` per request); node adapter is
+  `@modelcontextprotocol/node` (`toNodeHandler`). Request `_meta` is `ctx.mcpReq._meta`.
+- BullMQ 6 needs `ioredis` as a peer dependency; queue connection is an options object, `maxRetriesPerRequest: null`.
+- Vitest runs DB suites serially (`fileParallelism: false`); they TRUNCATE `alfred_test` only (helper refuses other DB names).
+- Prisma-returning service methods must be `async` or TS cannot name the inferred type (TS2883).
+- Dev ports are 5433 (Postgres) / 6380 (Redis) to avoid clashing with local services.
+- NestJS app uses explicit `@Inject(TOKEN)` everywhere; Vitest (esbuild) does not emit decorator
+  metadata, so implicit constructor injection would silently fail in tests.
+- A shell guard blocks commands containing destructive-looking text (even inside heredocs);
+  create such files with the Write tool.

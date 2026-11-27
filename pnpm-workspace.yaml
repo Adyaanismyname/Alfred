@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/*
+# Only these dependencies may run install scripts.
+allowBuilds:
+  '@prisma/engines': true
+  '@scarf/scarf': false
+  esbuild: true
+  msgpackr-extract: false
+  prisma: true

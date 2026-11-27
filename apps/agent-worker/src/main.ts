@@ -1,0 +1,162 @@
+import { createServer } from 'node:http';
+import {
+  agentLimitsEnv,
+  approvalEnv,
+  baseEnv,
+  databaseEnv,
+  groqEnv,
+  limitsFromEnv,
+  mcpClientEnv,
+  parseEnv,
+} from '@alfred/config';
+import { AgentLimits } from '@alfred/contracts';
+import { createPrisma, ensureOwnerUser } from '@alfred/database';
+import { RetryingProvider } from '@alfred/llm-provider';
+import { GroqProvider } from '@alfred/llm-provider/groq';
+import { McpToolClient } from '@alfred/mcp-client';
+import { ConversationService, MemoryService } from '@alfred/memory';
+import { createLogger } from '@alfred/observability';
+import { DefaultPermissionEngine, defaultRegistry } from '@alfred/permissions';
+import {
+  AGENT_RUN_TASK,
+  ApprovalService,
+  createAgentRunHandler,
+  createTaskQueue,
+  OutboxDispatcher,
+  Reaper,
+  redisConnectionFromUrl,
+  startTaskWorker,
+  TaskRunner,
+  TaskService,
+} from '@alfred/task-engine';
+import { z } from 'zod';
+
+const env = parseEnv(
+  baseEnv
+    .extend(databaseEnv.shape)
+    .extend(mcpClientEnv.shape)
+    .extend(approvalEnv.shape)
+    .extend(agentLimitsEnv.shape)
+    .extend(groqEnv.shape)
+    .extend({
+      REDIS_URL: z.string().min(1),
+      WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(2),
+      WORKER_HEALTH_PORT: z.coerce.number().default(3200),
+      /** Also send one tiny tool-calling request per model profile at startup (costs a few tokens). */
+      GROQ_PROBE_TOOLS: z.enum(['true', 'false']).default('false'),
+    }),
+);
+const log = createLogger({ service: 'agent-worker', level: env.LOG_LEVEL });
+const workerId = `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+
+async function main() {
+  const prisma = createPrisma(env.DATABASE_URL);
+  const owner = await ensureOwnerUser(prisma, { timezone: env.USER_TIMEZONE });
+
+  // --- LLM: models come from env only. Refuse to start with models Groq doesn't list.
+  const groq = new GroqProvider({
+    apiKey: env.GROQ_API_KEY,
+    models: { fast: env.GROQ_MODEL_FAST, reasoning: env.GROQ_MODEL_REASONING },
+    pricing: {
+      fast: {
+        inputPerMTokUsd: env.GROQ_PRICE_FAST_INPUT_PER_MTOK,
+        outputPerMTokUsd: env.GROQ_PRICE_FAST_OUTPUT_PER_MTOK,
+      },
+      reasoning: {
+        inputPerMTokUsd: env.GROQ_PRICE_REASONING_INPUT_PER_MTOK,
+        outputPerMTokUsd: env.GROQ_PRICE_REASONING_OUTPUT_PER_MTOK,
+      },
+    },
+    timeoutMs: env.GROQ_REQUEST_TIMEOUT_MS,
+  });
+  const models = await groq.validateModels();
+  const missing = models.filter((m) => !m.available);
+  if (missing.length)
+    throw new Error(
+      `Groq does not list these configured models as active: ${missing.map((m) => `${m.profile}=${m.model}`).join(', ')}`,
+    );
+  if (env.GROQ_PROBE_TOOLS === 'true') {
+    for (const m of models) {
+      if (!(await groq.probeToolCalling(m.profile)))
+        throw new Error(
+          `model ${m.model} (${m.profile}) did not produce a tool call in the startup probe`,
+        );
+      log.info({ profile: m.profile, model: m.model }, 'tool-calling probe passed');
+    }
+  } else
+    log.warn('tool-calling support is NOT probed at startup (set GROQ_PROBE_TOOLS=true to verify)');
+  const llm = new RetryingProvider(groq, { maxAttempts: 4, baseDelayMs: 500, maxDelayMs: 20_000 });
+
+  const tools = new McpToolClient({
+    url: env.MCP_SERVER_URL,
+    token: env.MCP_AUTH_TOKEN,
+    onWarn: (m, c) => log.warn(c, m),
+  });
+  const taskService = new TaskService(prisma);
+  const approvals = new ApprovalService(prisma, taskService, {
+    secret: env.APPROVAL_SIGNING_SECRET,
+    approvalTtlMs: env.APPROVAL_TTL_HOURS * 3600_000,
+    grantTtlMs: env.APPROVAL_GRANT_TTL_MINUTES * 60_000,
+  });
+  const handlers = {
+    [AGENT_RUN_TASK]: createAgentRunHandler({
+      prisma,
+      llm,
+      tools,
+      approvals,
+      registry: defaultRegistry,
+      permissions: new DefaultPermissionEngine(defaultRegistry, env.APPROVAL_SIGNING_SECRET),
+      limits: AgentLimits.parse(limitsFromEnv(env)),
+      conversations: new ConversationService(prisma),
+      memories: new MemoryService(prisma, { onWarn: (m, c) => log.warn(c, m) }),
+      timezone: owner.timezone,
+      log,
+    }),
+  };
+
+  const connection = redisConnectionFromUrl(env.REDIS_URL);
+  const queue = createTaskQueue(connection);
+  const runner = new TaskRunner(prisma, taskService, handlers, { workerId, log });
+  const worker = startTaskWorker(connection, runner, { concurrency: env.WORKER_CONCURRENCY, log });
+  const dispatcher = new OutboxDispatcher(prisma, queue, { log });
+  const reaper = new Reaper(prisma, taskService, handlers, { log });
+  dispatcher.start();
+  reaper.start();
+  const sweep = setInterval(
+    () =>
+      void approvals.sweep().catch((e) => log.error({ err: String(e) }, 'approval sweep failed')),
+    15_000,
+  );
+
+  // --- health: used by the container health check
+  const health = createServer((req, res) => {
+    if (req.url !== '/healthz') return void res.writeHead(404).end();
+    prisma.$queryRaw`SELECT 1`.then(
+      () =>
+        res.writeHead(worker.isRunning() ? 200 : 503).end(worker.isRunning() ? 'ok' : 'stopped'),
+      () => res.writeHead(503).end('db unavailable'),
+    );
+  }).listen(env.WORKER_HEALTH_PORT, '0.0.0.0');
+
+  log.info({ workerId, concurrency: env.WORKER_CONCURRENCY }, 'agent worker started');
+
+  let stopping = false;
+  const shutdown = async (sig: string) => {
+    if (stopping) return;
+    stopping = true;
+    log.info({ sig }, 'draining');
+    dispatcher.stop();
+    reaper.stop();
+    clearInterval(sweep);
+    health.close();
+    await worker.close(); // waits for in-flight tasks; anything cut off is recovered by the reaper
+    await Promise.allSettled([queue.close(), tools.close(), prisma.$disconnect()]);
+    process.exit(0);
+  };
+  for (const s of ['SIGTERM', 'SIGINT'] as const) process.once(s, () => void shutdown(s));
+}
+
+main().catch((e) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

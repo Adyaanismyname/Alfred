@@ -1,0 +1,8 @@
+node_modules
+dist
+**/src/generated
+pnpm-lock.yaml
+*.tsbuildinfo
+infrastructure/nginx/certs
+.vitest
+backups

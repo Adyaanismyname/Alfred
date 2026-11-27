@@ -1,0 +1,201 @@
+# Alfred control plane. It publishes NO ports and runs NO reverse proxy, so it works unchanged behind
+#   * Dokploy (its Traefik routes your domain to the `api` service on port 3000), or
+#   * the optional nginx in docker-compose.standalone.yml (plain VPS).
+# Dev: add `-f docker-compose.dev.yml`.
+# Postgres, Redis and the MCP server live on an `internal` network with NO route to the internet.
+name: alfred
+
+x-hardened: &hardened
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  logging: { driver: json-file, options: { max-size: '10m', max-file: '5' } }
+
+x-build: &build
+  context: .
+  dockerfile: infrastructure/docker/Dockerfile
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+    deploy: { resources: { limits: { memory: 1g } } }
+    logging: { driver: json-file, options: { max-size: '10m', max-file: '5' } }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Durable queues: AOF on, never evict job data. Password comes from the container env.
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --appendfsync everysec --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set in .env}
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+    deploy: { resources: { limits: { memory: 512m } } }
+    logging: { driver: json-file, options: { max-size: '10m', max-file: '5' } }
+
+  # One-shot: applies pending Prisma migrations, then exits. The API waits for it.
+  migrate:
+    build: { <<: *build, target: migrate, args: { APP: api } }
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: 'no'
+    networks: [data]
+
+  mcp-server:
+    <<: *hardened
+    build: { <<: *build, target: runtime, args: { APP: mcp-server } }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      USER_TIMEZONE: ${USER_TIMEZONE:-Asia/Karachi}
+      MCP_PORT: '3100'
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?set in .env}
+      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET:?set in .env}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      EMBEDDINGS_BASE_URL: ${EMBEDDINGS_BASE_URL:-}
+      EMBEDDINGS_API_KEY: ${EMBEDDINGS_API_KEY:-}
+      EMBEDDINGS_MODEL: ${EMBEDDINGS_MODEL:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3100/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [data]
+    deploy: { resources: { limits: { memory: 384m, cpus: '1.0' } } }
+
+  api:
+    <<: *hardened
+    build: { <<: *build, target: runtime, args: { APP: api } }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      API_PORT: '3000'
+      API_OWNER_TOKEN: ${API_OWNER_TOKEN:?set in .env}
+      OPENAPI_ENABLED: ${OPENAPI_ENABLED:-false}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      MCP_SERVER_URL: http://mcp-server:3100/mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
+      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET}
+      APPROVAL_TTL_HOURS: ${APPROVAL_TTL_HOURS:-}
+      APPROVAL_GRANT_TTL_MINUTES: ${APPROVAL_GRANT_TTL_MINUTES:-}
+      EMBEDDINGS_BASE_URL: ${EMBEDDINGS_BASE_URL:-}
+      EMBEDDINGS_API_KEY: ${EMBEDDINGS_API_KEY:-}
+      EMBEDDINGS_MODEL: ${EMBEDDINGS_MODEL:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      mcp-server: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    # `data`: talks to postgres/redis/mcp. The reverse proxy (Dokploy's Traefik, or nginx via the
+    # standalone override) attaches its own network to this service; nothing is published on the host.
+    expose: ['3000']
+    networks: [data]
+    deploy: { resources: { limits: { memory: 512m, cpus: '1.0' } } }
+
+  # Runs agent tasks from the queue. The ONLY application container with internet egress (Groq).
+  agent-worker:
+    <<: *hardened
+    build: { <<: *build, target: runtime, args: { APP: agent-worker } }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      USER_TIMEZONE: ${USER_TIMEZONE:-Asia/Karachi}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      MCP_SERVER_URL: http://mcp-server:3100/mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
+      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET}
+      APPROVAL_TTL_HOURS: ${APPROVAL_TTL_HOURS:-}
+      APPROVAL_GRANT_TTL_MINUTES: ${APPROVAL_GRANT_TTL_MINUTES:-}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-}
+      GROQ_PROBE_TOOLS: ${GROQ_PROBE_TOOLS:-false}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_BASE_URL: ${GROQ_BASE_URL:-}
+      GROQ_MODEL_FAST: ${GROQ_MODEL_FAST:-}
+      GROQ_MODEL_REASONING: ${GROQ_MODEL_REASONING:-}
+      GROQ_PRICE_FAST_INPUT_PER_MTOK: ${GROQ_PRICE_FAST_INPUT_PER_MTOK:-}
+      GROQ_PRICE_FAST_OUTPUT_PER_MTOK: ${GROQ_PRICE_FAST_OUTPUT_PER_MTOK:-}
+      GROQ_PRICE_REASONING_INPUT_PER_MTOK: ${GROQ_PRICE_REASONING_INPUT_PER_MTOK:-}
+      GROQ_PRICE_REASONING_OUTPUT_PER_MTOK: ${GROQ_PRICE_REASONING_OUTPUT_PER_MTOK:-}
+      GROQ_REQUEST_TIMEOUT_MS: ${GROQ_REQUEST_TIMEOUT_MS:-}
+      AGENT_MAX_ITERATIONS: ${AGENT_MAX_ITERATIONS:-}
+      AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-}
+      AGENT_MAX_CONTEXT_CHARS: ${AGENT_MAX_CONTEXT_CHARS:-}
+      AGENT_MAX_OUTPUT_TOKENS: ${AGENT_MAX_OUTPUT_TOKENS:-}
+      AGENT_MAX_DURATION_MS: ${AGENT_MAX_DURATION_MS:-}
+      AGENT_MAX_COST_USD: ${AGENT_MAX_COST_USD:-}
+      AGENT_MAX_PARALLEL_TOOLS: ${AGENT_MAX_PARALLEL_TOOLS:-}
+      AGENT_MAX_DELEGATION_DEPTH: ${AGENT_MAX_DELEGATION_DEPTH:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      mcp-server: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3200/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    # Needs the internet for Groq, so it also joins `egress`. Postgres/Redis/MCP stay on `data` only.
+    networks: [data, egress]
+    stop_grace_period: 60s # let in-flight tasks finish; anything cut off is recovered by the reaper
+    deploy: { resources: { limits: { memory: 768m, cpus: '1.5' } } }
+
+networks:
+  # internal: containers here cannot reach the internet or the host network.
+  data: { internal: true }
+  # Outbound internet for the worker only (LLM provider).
+  egress: {}
+
+volumes:
+  pgdata:
+  redisdata:

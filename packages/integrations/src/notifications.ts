@@ -1,0 +1,220 @@
+import { Prisma, type Notification, type PrismaClient } from '@alfred/database';
+import { addDays, localDate, partsInZone, zonedToUtc } from './time.js';
+
+export interface NotificationPrefs {
+  /** Local-time window in which non-urgent notifications are deferred (not dropped). May wrap midnight. */
+  quietHours?: { start: string; end: string };
+  timezone?: string;
+  /** Notification kinds the user does not want at all (stored as SUPPRESSED, never delivered). */
+  disabledKinds?: string[];
+}
+
+export interface NewNotification {
+  userId: string;
+  kind: string;
+  /** Stable identity of the underlying fact. The same key never notifies twice. */
+  dedupeKey: string;
+  title: string;
+  body: string;
+  data?: Prisma.InputJsonValue;
+  /** Urgent notifications ignore quiet hours. */
+  urgent?: boolean;
+}
+
+const PREF_KEY = 'notifications';
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+/** When does the quiet window containing `now` end? undefined if `now` is not in quiet hours. */
+export function quietUntil(
+  now: Date,
+  prefs: NotificationPrefs,
+  defaultTz: string,
+): Date | undefined {
+  const q = prefs.quietHours;
+  if (!q) return undefined;
+  const tz = prefs.timezone ?? defaultTz;
+  const [sh, sm] = q.start.split(':').map(Number) as [number, number];
+  const [eh, em] = q.end.split(':').map(Number) as [number, number];
+  const p = partsInZone(now, tz);
+  const cur = p.hour * 60 + p.minute;
+  const s = sh * 60 + sm;
+  const e = eh * 60 + em;
+  const inside = s <= e ? cur >= s && cur < e : cur >= s || cur < e;
+  if (!inside) return undefined;
+  const today = localDate(now, tz);
+  // Window that wraps midnight and we are before midnight: it ends tomorrow.
+  const endDay = s > e && cur >= s ? addDays(today, 1) : today;
+  const [y, m, d] = endDay.split('-').map(Number) as [number, number, number];
+  return zonedToUtc({ year: y, month: m, day: d, hour: eh, minute: em }, tz);
+}
+
+export class NotificationService {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly o: { defaultTimezone?: string; now?: () => Date } = {},
+  ) {}
+
+  async prefs(userId: string): Promise<NotificationPrefs> {
+    const s = await this.prisma.setting.findUnique({
+      where: { userId_key: { userId, key: PREF_KEY } },
+    });
+    return (s?.value as NotificationPrefs | undefined) ?? {};
+  }
+
+  async setPrefs(userId: string, prefs: NotificationPrefs) {
+    await this.prisma.setting.upsert({
+      where: { userId_key: { userId, key: PREF_KEY } },
+      create: { userId, key: PREF_KEY, value: prefs as Prisma.InputJsonValue },
+      update: { value: prefs as Prisma.InputJsonValue },
+    });
+  }
+
+  /** Idempotent per dedupeKey. Returns `created: false` when this fact was already announced. */
+  async notify(n: NewNotification): Promise<{ notification: Notification; created: boolean }> {
+    const existing = await this.prisma.notification.findUnique({
+      where: { dedupeKey: n.dedupeKey },
+    });
+    if (existing) return { notification: existing, created: false };
+    const prefs = await this.prefs(n.userId);
+    const now = this.o.now?.() ?? new Date();
+    const suppressed = prefs.disabledKinds?.includes(n.kind) === true;
+    const until = n.urgent
+      ? undefined
+      : quietUntil(now, prefs, this.o.defaultTimezone ?? 'Asia/Karachi');
+    try {
+      const notification = await this.prisma.notification.create({
+        data: {
+          userId: n.userId,
+          kind: n.kind,
+          dedupeKey: n.dedupeKey,
+          title: clip(n.title, 120),
+          body: clip(n.body, 1500),
+          data: n.data,
+          status: suppressed ? 'SUPPRESSED' : 'PENDING',
+          availableAt: until ?? now,
+        },
+      });
+      return { notification, created: true };
+    } catch (e) {
+      // Two workers announced the same fact concurrently: the unique key made one of them lose.
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        return {
+          notification: await this.prisma.notification.findUniqueOrThrow({
+            where: { dedupeKey: n.dedupeKey },
+          }),
+          created: false,
+        };
+      }
+      throw e;
+    }
+  }
+
+  async list(
+    userId: string,
+    f: { status?: Notification['status']; unreadOnly?: boolean; limit?: number } = {},
+  ) {
+    return this.prisma.notification.findMany({
+      where: { userId, status: f.status, ...(f.unreadOnly ? { readAt: null } : {}) },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(f.limit ?? 25, 100),
+    });
+  }
+
+  async markRead(userId: string, id: string): Promise<boolean> {
+    return (
+      (
+        await this.prisma.notification.updateMany({
+          where: { id, userId, readAt: null },
+          data: { readAt: new Date() },
+        })
+      ).count === 1
+    );
+  }
+}
+
+export interface NotificationChannel {
+  readonly name: string;
+  send(n: { id: string; kind: string; title: string; body: string; data: unknown }): Promise<void>;
+}
+
+/**
+ * Delivers PENDING notifications through the configured channels (WhatsApp is planned). With no channel
+ * configured nothing is delivered; notifications stay available through the API.
+ */
+export class NotificationDispatcher {
+  private timer: NodeJS.Timeout | undefined;
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly channels: NotificationChannel[],
+    private readonly o: {
+      maxAttempts?: number;
+      batch?: number;
+      onError?: (msg: string, ctx?: Record<string, unknown>) => void;
+    } = {},
+  ) {}
+
+  async tick(): Promise<number> {
+    if (this.channels.length === 0) return 0;
+    const max = this.o.maxAttempts ?? 5;
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id::text AS id FROM notifications
+        WHERE status = 'PENDING' AND "availableAt" <= now()
+        ORDER BY "availableAt" LIMIT ${this.o.batch ?? 20}
+        FOR UPDATE SKIP LOCKED`;
+      let delivered = 0;
+      for (const { id } of rows) {
+        const n = await tx.notification.findUniqueOrThrow({ where: { id } });
+        const ok: string[] = [];
+        let lastError = '';
+        for (const ch of this.channels) {
+          try {
+            await ch.send({ id: n.id, kind: n.kind, title: n.title, body: n.body, data: n.data });
+            ok.push(ch.name);
+          } catch (e) {
+            lastError = `${ch.name}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
+          }
+        }
+        if (ok.length) {
+          await tx.notification.update({
+            where: { id },
+            data: {
+              status: 'DELIVERED',
+              channel: ok.join(','),
+              deliveredAt: new Date(),
+              attempts: { increment: 1 },
+            },
+          });
+          delivered++;
+        } else {
+          const attempts = n.attempts + 1;
+          this.o.onError?.('notification delivery failed', { id, attempts });
+          await tx.notification.update({
+            where: { id },
+            data: {
+              attempts,
+              lastError,
+              status: attempts >= max ? 'FAILED' : 'PENDING',
+              availableAt: new Date(Date.now() + Math.min(600_000, 5000 * 2 ** attempts)),
+            },
+          });
+        }
+      }
+      return delivered;
+    });
+  }
+
+  start(everyMs = 5000) {
+    this.timer = setInterval(
+      () =>
+        void this.tick().catch((e) =>
+          this.o.onError?.('dispatcher tick failed', { err: String(e) }),
+        ),
+      everyMs,
+    );
+    this.timer.unref?.();
+  }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+  }
+}

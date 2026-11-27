@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "outDir": "dist", "rootDir": "src" },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"],
+  "references": [
+    { "path": "../../packages/agent-core" },
+    { "path": "../../packages/config" },
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/llm-provider" },
+    { "path": "../../packages/mcp-client" },
+    { "path": "../../packages/database" },
+    { "path": "../../packages/memory" },
+    { "path": "../../packages/observability" },
+    { "path": "../../packages/task-engine" },
+    { "path": "../../packages/permissions" }
+  ]
+}

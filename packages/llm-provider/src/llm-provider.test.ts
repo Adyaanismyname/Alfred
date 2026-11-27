@@ -1,0 +1,202 @@
+import { describe, expect, it, vi } from 'vitest';
+import { RateLimitError, APIConnectionTimeoutError, AuthenticationError } from 'groq-sdk';
+import { LlmError, RetryingProvider, type LlmRequest } from './index.js';
+import { classifyGroqError, GroqProvider, toGroqMessages, type GroqLike } from './groq.js';
+import { ScriptedProvider } from './testing.js';
+
+const req: LlmRequest = {
+  profile: 'fast',
+  messages: [{ role: 'user', content: 'hi' }],
+  maxOutputTokens: 100,
+};
+const pricing = {
+  fast: { inputPerMTokUsd: 1, outputPerMTokUsd: 2 },
+  reasoning: { inputPerMTokUsd: 3, outputPerMTokUsd: 4 },
+};
+const models = { fast: 'm-fast', reasoning: 'm-reason' };
+
+describe('RetryingProvider', () => {
+  const opts = (sleep = vi.fn(async () => {})) => ({
+    maxAttempts: 3,
+    baseDelayMs: 100,
+    maxDelayMs: 5000,
+    sleep,
+    random: () => 1,
+  });
+
+  it('retries retryable errors with exponential backoff and honours retry-after', async () => {
+    const sleep = vi.fn(async () => {});
+    const inner = new ScriptedProvider([
+      { error: new LlmError('rl', 'rate_limit', { retryAfterMs: 1500 }) },
+      { error: new LlmError('s', 'server') },
+      { text: 'ok' },
+    ]);
+    const r = await new RetryingProvider(inner, opts(sleep)).chat(req);
+    expect(r.content).toBe('ok');
+    expect(sleep.mock.calls.map((c) => (c as unknown[])[0])).toEqual([1500, 200]);
+  });
+  it('does not retry non-retryable errors', async () => {
+    const inner = new ScriptedProvider([
+      { error: new LlmError('bad', 'bad_request') },
+      { text: 'never' },
+    ]);
+    await expect(new RetryingProvider(inner, opts()).chat(req)).rejects.toMatchObject({
+      kind: 'bad_request',
+    });
+    expect(inner.requests).toHaveLength(1);
+  });
+  it('gives up after maxAttempts', async () => {
+    const inner = new ScriptedProvider(
+      Array.from({ length: 5 }, () => ({ error: new LlmError('rl', 'rate_limit') })),
+    );
+    await expect(new RetryingProvider(inner, opts()).chat(req)).rejects.toMatchObject({
+      kind: 'rate_limit',
+    });
+    expect(inner.requests).toHaveLength(3);
+  });
+});
+
+describe('classifyGroqError', () => {
+  it('maps SDK errors to structured kinds', () => {
+    const rl = classifyGroqError(
+      new RateLimitError(429, {}, 'slow', new Headers({ 'retry-after': '2' })),
+    );
+    expect(rl).toMatchObject({ kind: 'rate_limit', retryable: true, retryAfterMs: 2000 });
+    expect(classifyGroqError(new AuthenticationError(401, {}, 'no', new Headers()))).toMatchObject({
+      kind: 'auth',
+      retryable: false,
+    });
+    expect(classifyGroqError(new APIConnectionTimeoutError())).toMatchObject({
+      kind: 'timeout',
+      retryable: true,
+    });
+    expect(classifyGroqError(new Error('weird'))).toMatchObject({
+      kind: 'invalid_response',
+      retryable: false,
+    });
+  });
+});
+
+describe('GroqProvider', () => {
+  const mk = (
+    create: GroqLike['chat']['completions']['create'],
+    list = async () => ({ data: [{ id: 'm-fast', active: true }] }),
+  ) =>
+    new GroqProvider({
+      apiKey: 'k',
+      models,
+      pricing,
+      client: { chat: { completions: { create } }, models: { list } },
+    });
+
+  it('preserves tool-call ids and ordering in messages', () => {
+    const out = toGroqMessages([
+      {
+        role: 'assistant',
+        content: null,
+        toolCalls: [
+          { id: 'a', name: 't', arguments: '{}' },
+          { id: 'b', name: 't', arguments: '{"x":1}' },
+        ],
+      },
+      { role: 'tool', toolCallId: 'a', content: 'r1' },
+      { role: 'tool', toolCallId: 'b', content: 'r2' },
+    ]) as Array<{ tool_calls?: Array<{ id: string }>; tool_call_id?: string }>;
+    expect(out[0]!.tool_calls!.map((c) => c.id)).toEqual(['a', 'b']);
+    expect(out.slice(1).map((m) => m.tool_call_id)).toEqual(['a', 'b']);
+  });
+
+  it('parses a non-streaming tool-call response, usage and estimated cost', async () => {
+    const create = vi.fn(async () => ({
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            content: null,
+            tool_calls: [
+              { id: 'c1', function: { name: 'system_get_time', arguments: '{}' } },
+              { id: 'c2', function: { name: 'x_y', arguments: '{"a":1}' } },
+            ],
+          },
+        },
+      ],
+      usage: { prompt_tokens: 1_000_000, completion_tokens: 500_000 },
+    }));
+    const r = await mk(create).chat({
+      ...req,
+      tools: [
+        {
+          name: 'system_get_time',
+          description: 'd',
+          parameters: { type: 'object', properties: {} },
+        },
+      ],
+    });
+    expect(r.toolCalls.map((c) => c.id)).toEqual(['c1', 'c2']);
+    expect(r.finishReason).toBe('tool_calls');
+    expect(r.estimatedCostUsd).toBeCloseTo(2); // 1M*1 + 0.5M*2
+    const body = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body.model).toBe('m-fast');
+    expect(body.max_completion_tokens).toBe(100);
+    expect(body.parallel_tool_calls).toBe(true);
+  });
+
+  it('accumulates streamed text and fragmented tool-call deltas', async () => {
+    async function* chunks() {
+      yield { choices: [{ delta: { content: 'Hel' } }] };
+      yield { choices: [{ delta: { content: 'lo' } }] };
+      yield {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'c1', function: { name: 'system_', arguments: '{"tim' } },
+              ],
+            },
+          },
+        ],
+      };
+      yield {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                { index: 0, function: { name: 'get_time', arguments: 'ezone":"UTC"}' } },
+              ],
+            },
+          },
+        ],
+      };
+      yield {
+        choices: [{ delta: {}, finish_reason: 'tool_calls' }],
+        x_groq: { usage: { prompt_tokens: 10, completion_tokens: 5 } },
+      };
+    }
+    const deltas: string[] = [];
+    const r = await mk(vi.fn(async () => chunks())).chat(req, {
+      onTextDelta: (d) => deltas.push(d),
+    });
+    expect(deltas.join('')).toBe('Hello');
+    expect(r.toolCalls).toEqual([
+      { id: 'c1', name: 'system_get_time', arguments: '{"timezone":"UTC"}' },
+    ]);
+    expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+  });
+
+  it('classifies failures thrown by the SDK', async () => {
+    const p = mk(
+      vi.fn(async () => {
+        throw new RateLimitError(429, {}, 'x', new Headers());
+      }),
+    );
+    await expect(p.chat(req)).rejects.toMatchObject({ kind: 'rate_limit' });
+  });
+
+  it('validates that configured models exist', async () => {
+    const res = await mk(vi.fn()).validateModels();
+    expect(res).toEqual([
+      { profile: 'fast', model: 'm-fast', available: true },
+      { profile: 'reasoning', model: 'm-reason', available: false },
+    ]);
+  });
+});

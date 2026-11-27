@@ -1,0 +1,26 @@
+{
+  "name": "@alfred/agent-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "demo": "tsx --env-file-if-exists=../../.env src/demo.ts",
+    "start": "node dist/main.js",
+    "dev": "tsx --env-file-if-exists=../../.env watch src/main.ts"
+  },
+  "dependencies": {
+    "@alfred/agent-core": "workspace:*",
+    "@alfred/config": "workspace:*",
+    "@alfred/contracts": "workspace:*",
+    "@alfred/database": "workspace:*",
+    "@alfred/llm-provider": "workspace:*",
+    "@alfred/mcp-client": "workspace:*",
+    "@alfred/memory": "workspace:*",
+    "@alfred/observability": "workspace:*",
+    "@alfred/permissions": "workspace:*",
+    "@alfred/task-engine": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "main": "dist/main.js"
+}

@@ -1,0 +1,26 @@
+{
+  "name": "@alfred/task-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@alfred/agent-core": "workspace:*",
+    "@alfred/contracts": "workspace:*",
+    "@alfred/database": "workspace:*",
+    "@alfred/llm-provider": "workspace:*",
+    "@alfred/memory": "workspace:*",
+    "@alfred/observability": "workspace:*",
+    "@alfred/permissions": "workspace:*",
+    "bullmq": "6.7.10",
+    "ioredis": "6.1.0"
+  }
+}

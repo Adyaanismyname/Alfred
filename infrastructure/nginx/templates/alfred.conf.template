@@ -1,0 +1,47 @@
+# Rendered by the nginx image's envsubst step: ${ALFRED_DOMAIN} comes from .env.
+
+server {
+  listen 80;
+  server_name ${ALFRED_DOMAIN};
+
+  location /.well-known/acme-challenge/ { root /var/www/certbot; }
+  location / { return 301 https://$host$request_uri; }
+}
+
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name ${ALFRED_DOMAIN};
+
+  ssl_certificate     /etc/letsencrypt/live/${ALFRED_DOMAIN}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/${ALFRED_DOMAIN}/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_session_timeout 1d;
+  ssl_session_cache shared:SSL:10m;
+  ssl_session_tickets off;
+
+  add_header Strict-Transport-Security "max-age=31536000" always;
+  add_header X-Content-Type-Options nosniff always;
+  add_header X-Frame-Options DENY always;
+  add_header Referrer-Policy no-referrer always;
+
+  limit_req zone=perip burst=40 nodelay;
+
+  # Dashboard static files will be served from `/` in Milestone 3; today `/` goes to the API.
+  location / {
+    set $alfred_api http://api:3000;
+    proxy_pass $alfred_api;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never append client-supplied values
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 60s;
+  }
+
+  # Internal-only surfaces are never exposed publicly. Declared before `/` is irrelevant:
+  # regex locations win over the prefix match.
+  location ~ ^/(health/ready|docs) { return 404; }
+}

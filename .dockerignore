@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+.git
+.env
+.env.*
+!.env.example
+infrastructure/nginx/certs
+infrastructure/nginx/webroot
+docs

@@ -1,0 +1,23 @@
+{
+  "name": "@alfred/integrations",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@alfred/contracts": "workspace:*",
+    "@alfred/database": "workspace:*",
+    "@googleapis/calendar": "20.2.0",
+    "@googleapis/gmail": "22.1.0",
+    "cheerio": "1.2.0",
+    "google-auth-library": "11.3.4"
+  }
+}

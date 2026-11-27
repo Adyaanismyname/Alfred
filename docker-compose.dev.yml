@@ -1,0 +1,15 @@
+# Local development overlay: publish infra on loopback so apps can also run on the host.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis mcp-server
+# `data` is internal (no host access), so published services also join a normal bridge network.
+services:
+  postgres:
+    ports: ['127.0.0.1:5433:5432']
+    networks: [data, devhost]
+  redis:
+    ports: ['127.0.0.1:6380:6379']
+    networks: [data, devhost]
+  mcp-server:
+    ports: ['127.0.0.1:3100:3100']
+    networks: [data, devhost]
+networks:
+  devhost: {}

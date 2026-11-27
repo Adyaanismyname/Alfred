@@ -1,0 +1,50 @@
+# OPTIONAL: nginx + Let's Encrypt for a plain VPS that is NOT managed by Dokploy.
+#   docker compose -f docker-compose.yml -f docker-compose.standalone.yml up -d --build
+# Do not use this on a Dokploy server: Dokploy's Traefik already owns ports 80/443.
+#
+# nginx routes by hostname, so other sites can live beside Alfred: drop a *.conf into
+# infrastructure/nginx/sites/ (see the README there).
+services:
+  api:
+    networks: [data, edge]
+
+  nginx:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports: ['80:80', '443:443']
+    environment:
+      ALFRED_DOMAIN: ${ALFRED_DOMAIN:?set ALFRED_DOMAIN in .env}
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/nginx/templates:/etc/nginx/templates:ro
+      - ./infrastructure/nginx/sites:/etc/nginx/sites.d:ro
+      - ./infrastructure/nginx/docker-entrypoint.d/40-reload-loop.sh:/docker-entrypoint.d/40-reload-loop.sh:ro
+      - ./infrastructure/nginx/certs:/etc/letsencrypt:ro
+      - ./infrastructure/nginx/webroot:/var/www/certbot:ro
+    depends_on: [api]
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1/nginx-health || exit 1']
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    networks: [edge]
+    deploy: { resources: { limits: { memory: 128m } } }
+    logging: { driver: json-file, options: { max-size: '10m', max-file: '5' } }
+
+  # Certificate renewal loop. Started by issue-cert.sh, not by default.
+  certbot:
+    image: certbot/certbot:latest
+    profiles: [tls]
+    volumes:
+      - ./infrastructure/nginx/certs:/etc/letsencrypt
+      - ./infrastructure/nginx/webroot:/var/www/certbot
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done'
+    networks: [edge]
+
+networks:
+  # Named so OTHER compose projects can attach their containers to nginx:
+  #   networks: { edge: { external: true, name: edge } }
+  edge: { name: edge }
