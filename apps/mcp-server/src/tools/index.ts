@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { calculate, CalcError, dateMath, DateMathError, isValidTimezone } from '@alfred/toolkit';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
+import { registerAssistantTools, type AssistantToolDeps } from './assistant.js';
 import { registerMemoryTools, type MemoryToolDeps } from './memory.js';
 
 export interface DemoOutbox {
@@ -21,7 +22,12 @@ function validTimezone(tz: string): boolean {
 export function registerTools(
   server: McpServer,
   deps: ServerDeps,
-  opts: { defaultTimezone: string; outbox: DemoOutbox; memory?: MemoryToolDeps },
+  opts: {
+    defaultTimezone: string;
+    outbox: DemoOutbox;
+    memory?: MemoryToolDeps;
+    assistant?: AssistantToolDeps;
+  },
 ): void {
   defineTool(server, deps, {
     name: 'system_get_time',
@@ -135,4 +141,5 @@ export function registerTools(
   });
 
   if (opts.memory) registerMemoryTools(server, deps, opts.memory);
+  if (opts.assistant) registerAssistantTools(server, deps, opts.assistant);
 }

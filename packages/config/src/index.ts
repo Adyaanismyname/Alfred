@@ -116,3 +116,41 @@ export function limitsFromEnv(e: z.infer<typeof agentLimitsEnv>) {
   };
   return Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
 }
+
+/**
+ * WhatsApp is an UNOFFICIAL integration (docs/WHATSAPP.md). It stays off until you pick a provider AND say, in
+ * writing, that you accept the risk to the account.
+ */
+export const whatsappEnv = z.object({
+  WHATSAPP_PROVIDER: z.enum(['none', 'waha', 'baileys']).default('none'),
+  WHATSAPP_ACCEPT_UNOFFICIAL_RISK: z.string().optional(),
+  /** Your own phone number(s), e.g. +923001234567. Only these identities may talk to Alfred. */
+  WHATSAPP_OWNER: z.string().optional(),
+  /** Alfred runs on your own number and you talk to it in the "message yourself" chat. */
+  WHATSAPP_SELF_CHAT: z.enum(['true', 'false']).default('false'),
+  /** Temporarily log the ids of ignored senders so you can find your own LID. */
+  WHATSAPP_DISCOVERY: z.enum(['true', 'false']).default('false'),
+  WHATSAPP_WEBHOOK_PORT: num(3300),
+  WHATSAPP_QUIET_MS: num(4000),
+  WHATSAPP_MAX_MESSAGE_AGE_MINUTES: num(30),
+  WHATSAPP_VOICE_REPLIES: z.enum(['off', 'when_voice', 'always']).default('off'),
+  /** Let a transcribed voice note approve an action. Off: speech-recognition mistakes must not authorise things. */
+  WHATSAPP_ALLOW_VOICE_APPROVAL: z.enum(['true', 'false']).default('false'),
+  /** Out-of-band alert (ntfy-style: POST with a text body) used when WhatsApp itself is down. */
+  ALERT_WEBHOOK_URL: z.url().optional(),
+  // WAHA (separate container) -------------------------------------------------
+  WAHA_URL: z.string().default('http://waha:3000'),
+  WAHA_API_KEY: z.string().optional(),
+  WAHA_SESSION: z.string().default('default'),
+  WHATSAPP_HOOK_HMAC_KEY: z.string().min(16).optional(),
+  // Baileys (optional, not installed by default) -----------------------------
+  /** `openssl rand -base64 32`. Seals the linked-device session stored in Postgres. */
+  CREDENTIAL_ENCRYPTION_KEY: z.string().optional(),
+  // Groq speech and vision (all optional; a capability without a model is simply off) ---
+  GROQ_API_KEY: z.string().optional(),
+  GROQ_STT_MODEL: z.string().optional(),
+  GROQ_STT_LANGUAGE: z.string().optional(),
+  GROQ_TTS_MODEL: z.string().optional(),
+  GROQ_TTS_VOICE: z.string().optional(),
+  GROQ_VISION_MODEL: z.string().optional(),
+});

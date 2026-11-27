@@ -10,7 +10,6 @@ export interface NotificationPrefs {
 }
 
 export interface NewNotification {
-  userId: string;
   kind: string;
   /** Stable identity of the underlying fact. The same key never notifies twice. */
   dedupeKey: string;
@@ -54,17 +53,17 @@ export class NotificationService {
     private readonly o: { defaultTimezone?: string; now?: () => Date } = {},
   ) {}
 
-  async prefs(userId: string): Promise<NotificationPrefs> {
+  async prefs(): Promise<NotificationPrefs> {
     const s = await this.prisma.setting.findUnique({
-      where: { userId_key: { userId, key: PREF_KEY } },
+      where: { key: PREF_KEY },
     });
     return (s?.value as NotificationPrefs | undefined) ?? {};
   }
 
-  async setPrefs(userId: string, prefs: NotificationPrefs) {
+  async setPrefs(prefs: NotificationPrefs) {
     await this.prisma.setting.upsert({
-      where: { userId_key: { userId, key: PREF_KEY } },
-      create: { userId, key: PREF_KEY, value: prefs as Prisma.InputJsonValue },
+      where: { key: PREF_KEY },
+      create: { key: PREF_KEY, value: prefs as Prisma.InputJsonValue },
       update: { value: prefs as Prisma.InputJsonValue },
     });
   }
@@ -75,7 +74,7 @@ export class NotificationService {
       where: { dedupeKey: n.dedupeKey },
     });
     if (existing) return { notification: existing, created: false };
-    const prefs = await this.prefs(n.userId);
+    const prefs = await this.prefs();
     const now = this.o.now?.() ?? new Date();
     const suppressed = prefs.disabledKinds?.includes(n.kind) === true;
     const until = n.urgent
@@ -84,7 +83,6 @@ export class NotificationService {
     try {
       const notification = await this.prisma.notification.create({
         data: {
-          userId: n.userId,
           kind: n.kind,
           dedupeKey: n.dedupeKey,
           title: clip(n.title, 120),
@@ -109,22 +107,19 @@ export class NotificationService {
     }
   }
 
-  async list(
-    userId: string,
-    f: { status?: Notification['status']; unreadOnly?: boolean; limit?: number } = {},
-  ) {
+  async list(f: { status?: Notification['status']; unreadOnly?: boolean; limit?: number } = {}) {
     return this.prisma.notification.findMany({
-      where: { userId, status: f.status, ...(f.unreadOnly ? { readAt: null } : {}) },
+      where: { status: f.status, ...(f.unreadOnly ? { readAt: null } : {}) },
       orderBy: { createdAt: 'desc' },
       take: Math.min(f.limit ?? 25, 100),
     });
   }
 
-  async markRead(userId: string, id: string): Promise<boolean> {
+  async markRead(id: string): Promise<boolean> {
     return (
       (
         await this.prisma.notification.updateMany({
-          where: { id, userId, readAt: null },
+          where: { id, readAt: null },
           data: { readAt: new Date() },
         })
       ).count === 1
@@ -138,7 +133,7 @@ export interface NotificationChannel {
 }
 
 /**
- * Delivers PENDING notifications through the configured channels (WhatsApp is planned). With no channel
+ * Delivers PENDING notifications through the configured channels (WhatsApp is the planned channel). With no channel
  * configured nothing is delivered; notifications stay available through the API.
  */
 export class NotificationDispatcher {

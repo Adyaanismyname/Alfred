@@ -11,6 +11,7 @@ import {
   MemoriesController,
   RunsController,
   TasksController,
+  WhatsAppAdminController,
 } from './controllers.js';
 import type { Services } from './services.js';
 import { OwnerGuard } from './auth.guard.js';
@@ -47,6 +48,7 @@ export class AppModule {
         ApprovalsController,
         MemoriesController,
         ConversationsController,
+        WhatsAppAdminController,
       ],
       providers: [
         OwnerGuard,

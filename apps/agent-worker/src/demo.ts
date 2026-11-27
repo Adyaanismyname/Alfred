@@ -93,7 +93,7 @@ async function main() {
   const base = {
     runId: crypto.randomUUID(),
     correlationId: crypto.randomUUID(),
-    principal: { userId: 'owner', origin: 'system' as const, permissions: [] },
+    principal: { origin: 'system' as const, permissions: [] },
     profile: 'fast' as const,
   };
 

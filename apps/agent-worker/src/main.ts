@@ -10,7 +10,9 @@ import {
   parseEnv,
 } from '@alfred/config';
 import { AgentLimits } from '@alfred/contracts';
-import { createPrisma, ensureOwnerUser } from '@alfred/database';
+import { createPrisma } from '@alfred/database';
+import { NotificationService } from '@alfred/integrations';
+import { Scheduler } from '@alfred/scheduler';
 import { RetryingProvider } from '@alfred/llm-provider';
 import { GroqProvider } from '@alfred/llm-provider/groq';
 import { McpToolClient } from '@alfred/mcp-client';
@@ -20,10 +22,12 @@ import { DefaultPermissionEngine, defaultRegistry } from '@alfred/permissions';
 import {
   AGENT_RUN_TASK,
   ApprovalService,
+  CHAT_STYLE,
   createAgentRunHandler,
   createTaskQueue,
   OutboxDispatcher,
   Reaper,
+  RunService,
   redisConnectionFromUrl,
   startTaskWorker,
   TaskRunner,
@@ -51,7 +55,6 @@ const workerId = `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
 
 async function main() {
   const prisma = createPrisma(env.DATABASE_URL);
-  const owner = await ensureOwnerUser(prisma, { timezone: env.USER_TIMEZONE });
 
   // --- LLM: models come from env only. Refuse to start with models Groq doesn't list.
   const groq = new GroqProvider({
@@ -109,7 +112,8 @@ async function main() {
       limits: AgentLimits.parse(limitsFromEnv(env)),
       conversations: new ConversationService(prisma),
       memories: new MemoryService(prisma, { onWarn: (m, c) => log.warn(c, m) }),
-      timezone: owner.timezone,
+      timezone: env.USER_TIMEZONE,
+      styleNote: CHAT_STYLE,
       log,
     }),
   };
@@ -122,6 +126,16 @@ async function main() {
   const reaper = new Reaper(prisma, taskService, handlers, { log });
   dispatcher.start();
   reaper.start();
+  // Time-driven work runs here, in the always-on worker: scheduled briefings and responsibility follow-ups.
+  const runService = new RunService(prisma, taskService);
+  const scheduler = new Scheduler({
+    prisma,
+    runs: runService,
+    notifications: new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE }),
+    timezone: env.USER_TIMEZONE,
+    log,
+  });
+  scheduler.start();
   const sweep = setInterval(
     () =>
       void approvals.sweep().catch((e) => log.error({ err: String(e) }, 'approval sweep failed')),
@@ -147,6 +161,7 @@ async function main() {
     log.info({ sig }, 'draining');
     dispatcher.stop();
     reaper.stop();
+    scheduler.stop();
     clearInterval(sweep);
     health.close();
     await worker.close(); // waits for in-flight tasks; anything cut off is recovered by the reaper

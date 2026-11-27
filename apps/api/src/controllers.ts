@@ -86,9 +86,8 @@ export class RunsController {
     if (idem !== undefined && !/^[\w.:-]{1,128}$/.test(idem))
       throw new BadRequestException('invalid Idempotency-Key');
     const r = await this.s.runs.start({
-      userId: this.s.ownerId,
       message: body.message,
-      origin: 'dashboard',
+      origin: 'api',
       conversationId: body.conversationId,
       profile: body.profile,
       idempotencyKey: idem ? `api:${idem}` : undefined,
@@ -104,7 +103,6 @@ export class RunsController {
   @Get()
   async list(@Query(new ZodPipe(Paging)) q: z.infer<typeof Paging>) {
     const runs = await this.s.prisma.agentRun.findMany({
-      where: { userId: this.s.ownerId },
       orderBy: { createdAt: 'desc' },
       take: q.limit,
     });
@@ -114,7 +112,7 @@ export class RunsController {
   @Get(':id')
   async get(@Param('id', new ZodPipe(uuid)) id: string) {
     const run = await this.s.prisma.agentRun.findFirst({
-      where: { id, userId: this.s.ownerId },
+      where: { id },
       include: { task: { select: TASK } },
     });
     if (!run) throw new NotFoundException();
@@ -152,7 +150,7 @@ export class TasksController {
   @Get()
   async list(@Query(new ZodPipe(TaskList)) q: z.infer<typeof TaskList>) {
     const tasks = await this.s.prisma.task.findMany({
-      where: { userId: this.s.ownerId, ...(q.status ? { status: q.status as never } : {}) },
+      where: { ...(q.status ? { status: q.status as never } : {}) },
       orderBy: { createdAt: 'desc' },
       take: q.limit,
       select: TASK,
@@ -163,7 +161,7 @@ export class TasksController {
   @Get(':id')
   async get(@Param('id', new ZodPipe(uuid)) id: string) {
     const task = await this.s.prisma.task.findFirst({
-      where: { id, userId: this.s.ownerId },
+      where: { id },
       select: { ...TASK, attempts: { orderBy: { number: 'asc' } } },
     });
     if (!task) throw new NotFoundException();
@@ -207,7 +205,7 @@ export class TasksController {
 
   private async owned(id: string) {
     const t = await this.s.prisma.task.findFirst({
-      where: { id, userId: this.s.ownerId },
+      where: { id },
       select: { id: true },
     });
     if (!t) throw new NotFoundException();
@@ -229,7 +227,7 @@ export class ApprovalsController {
   @Get()
   async list(@Query(new ZodPipe(ApprovalList)) q: z.infer<typeof ApprovalList>) {
     const approvals = await this.s.prisma.approval.findMany({
-      where: { userId: this.s.ownerId, status: q.status },
+      where: { status: q.status },
       orderBy: { createdAt: 'desc' },
       take: q.limit,
       select: APPROVAL,
@@ -249,12 +247,12 @@ export class ApprovalsController {
 
   private async decide(id: string, decision: 'approve' | 'reject') {
     const mine = await this.s.prisma.approval.findFirst({
-      where: { id, userId: this.s.ownerId },
+      where: { id },
       select: { id: true },
     });
     if (!mine) throw new NotFoundException();
     try {
-      const a = await this.s.approvals.decide(id, decision, 'dashboard');
+      const a = await this.s.approvals.decide(id, decision, 'api');
       return { approval: { id: a.id, status: a.status, decidedAt: a.decidedAt } };
     } catch (e) {
       if (e instanceof ApprovalNotFoundError) throw new NotFoundException();
@@ -319,8 +317,8 @@ export class MemoriesController {
   })
   async list(@Query(new ZodPipe(MemoryQuery)) q: z.infer<typeof MemoryQuery>) {
     const memories = q.q
-      ? await this.s.memories.search(this.s.ownerId, q.q, q.limit)
-      : await this.s.memories.list(this.s.ownerId, {
+      ? await this.s.memories.search(q.q, q.limit)
+      : await this.s.memories.list({
           status: q.status,
           kind: q.kind,
           limit: q.limit,
@@ -332,7 +330,7 @@ export class MemoriesController {
   @ApiOperation({ summary: 'Add a memory you state yourself (stored as confirmed)' })
   async create(@Body(new ZodPipe(MemoryCreate)) b: z.infer<typeof MemoryCreate>) {
     try {
-      return await this.s.memories.create(this.s.ownerId, { ...b, source: 'USER_STATED' });
+      return await this.s.memories.create({ ...b, source: 'USER_STATED' });
     } catch (e) {
       if (e instanceof SensitiveContentError) throw new ConflictException(e.message);
       throw e;
@@ -345,7 +343,7 @@ export class MemoriesController {
     @Body(new ZodPipe(MemoryPatch)) b: z.infer<typeof MemoryPatch>,
   ) {
     try {
-      const m = await this.s.memories.edit(this.s.ownerId, id, b);
+      const m = await this.s.memories.edit(id, b);
       if (!m) throw new NotFoundException();
       return { memory: m };
     } catch (e) {
@@ -357,13 +355,13 @@ export class MemoriesController {
   @Post(':id/confirm')
   @HttpCode(204)
   async confirm(@Param('id', new ZodPipe(uuid)) id: string) {
-    if (!(await this.s.memories.confirm(this.s.ownerId, id))) throw new NotFoundException();
+    if (!(await this.s.memories.confirm(id))) throw new NotFoundException();
   }
 
   @Delete(':id')
   @HttpCode(204)
   async remove(@Param('id', new ZodPipe(uuid)) id: string) {
-    if (!(await this.s.memories.delete(this.s.ownerId, id))) throw new NotFoundException();
+    if (!(await this.s.memories.delete(id))) throw new NotFoundException();
   }
 }
 
@@ -379,7 +377,6 @@ export class ConversationsController {
   async list(@Query(new ZodPipe(Paging)) q: z.infer<typeof Paging>) {
     return {
       conversations: await this.s.prisma.conversation.findMany({
-        where: { userId: this.s.ownerId },
         orderBy: { updatedAt: 'desc' },
         take: q.limit,
         select: { id: true, title: true, updatedAt: true, createdAt: true },
@@ -393,7 +390,7 @@ export class ConversationsController {
     @Query(new ZodPipe(Paging)) q: z.infer<typeof Paging>,
   ) {
     const c = await this.s.prisma.conversation.findFirst({
-      where: { id, userId: this.s.ownerId },
+      where: { id },
       select: { id: true },
     });
     if (!c) throw new NotFoundException();
@@ -404,5 +401,105 @@ export class ConversationsController {
       select: { seq: true, role: true, content: true, runId: true, createdAt: true },
     });
     return { messages: messages.reverse() };
+  }
+}
+
+// ------------------------------------------------------------------ WhatsApp maintenance
+// Private operations surface (owner token). WhatsApp itself is the daily interface; these exist for you, over
+// SSH or curl, to see whether it is healthy, link it (QR) and unstick delivery.
+const OutboxQuery = z.object({
+  status: z.enum(['PENDING', 'SENDING', 'SENT', 'FAILED']).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+@ApiTags('whatsapp')
+@ApiBearerAuth()
+@UseGuards(OwnerGuard)
+@Controller('v1/channels/whatsapp')
+export class WhatsAppAdminController {
+  constructor(@Inject(SERVICES) private readonly s: Services) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Link state and queue depths (the QR code is not included)' })
+  async status() {
+    const p = this.s.prisma;
+    const day = new Date(Date.now() - 86_400_000);
+    const [link, inFlight, failedIn, pending, failedOut, lastSent, lastIn] = await Promise.all([
+      p.setting.findUnique({ where: { key: 'whatsapp.link' } }),
+      p.channelMessage.count({ where: { status: { in: ['RECEIVED', 'BUFFERED', 'DISPATCHED'] } } }),
+      p.channelMessage.count({ where: { status: 'FAILED', receivedAt: { gt: day } } }),
+      p.channelOutbound.count({ where: { status: { in: ['PENDING', 'SENDING'] } } }),
+      p.channelOutbound.count({ where: { status: 'FAILED' } }),
+      p.channelOutbound.findFirst({
+        where: { status: 'SENT' },
+        orderBy: { sentAt: 'desc' },
+        select: { sentAt: true },
+      }),
+      p.channelMessage.findFirst({ orderBy: { receivedAt: 'desc' }, select: { receivedAt: true } }),
+    ]);
+    const { qr: _qr, ...linkInfo } = (link?.value as Record<string, unknown> | null) ?? {
+      state: 'not_started',
+    };
+    return {
+      link: linkInfo,
+      inbox: { inFlight, failedLast24h: failedIn, lastReceivedAt: lastIn?.receivedAt ?? null },
+      outbox: { pending, failed: failedOut, lastSentAt: lastSent?.sentAt ?? null },
+    };
+  }
+
+  /** Linking a device grants full access to the WhatsApp account, so the QR code is only ever served here. */
+  @Get('qr')
+  @ApiOperation({
+    summary: 'The current QR code payload to scan (only while the link is waiting for one)',
+  })
+  async qr() {
+    const link = await this.s.prisma.setting.findUnique({ where: { key: 'whatsapp.link' } });
+    const v = (link?.value as { state?: string; qr?: string } | null) ?? {};
+    return { state: v.state ?? 'not_started', qr: v.state === 'qr' ? (v.qr ?? null) : null };
+  }
+
+  @Get('outbox')
+  async outbox(@Query(new ZodPipe(OutboxQuery)) q: z.infer<typeof OutboxQuery>) {
+    return {
+      messages: await this.s.prisma.channelOutbound.findMany({
+        where: { status: q.status },
+        orderBy: { createdAt: 'desc' },
+        take: q.limit,
+        select: {
+          id: true,
+          kind: true,
+          status: true,
+          attempts: true,
+          lastError: true,
+          createdAt: true,
+          sentAt: true,
+        },
+      }),
+    };
+  }
+
+  @Post('outbox/:id/retry')
+  @HttpCode(204)
+  async retry(@Param('id', new ZodPipe(uuid)) id: string) {
+    const r = await this.s.prisma.channelOutbound.updateMany({
+      where: { id, status: 'FAILED' },
+      data: { status: 'PENDING', attempts: 0, availableAt: new Date(), lastError: null },
+    });
+    if (r.count !== 1) throw new NotFoundException();
+  }
+
+  @Post('test')
+  @HttpCode(202)
+  @ApiOperation({ summary: 'Queue a test message to the owner' })
+  async test() {
+    const at = new Date();
+    await this.s.prisma.channelOutbound.create({
+      data: {
+        dedupeKey: `test:${at.toISOString()}`,
+        kind: 'notification',
+        text: `Test message from Alfred (${at.toISOString()}).`,
+      },
+    });
+    return { queued: true };
   }
 }

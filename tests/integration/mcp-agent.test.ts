@@ -10,7 +10,7 @@ import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 
 const TOKEN = 't'.repeat(40);
 const SECRET = 'a'.repeat(40);
-const principal = { userId: 'owner', origin: 'dashboard' as const, permissions: [] };
+const principal = { origin: 'api' as const, permissions: [] };
 const log = createLogger({ service: 'test', level: 'silent' });
 
 let srv: ReturnType<typeof createMcpHttpServer>;

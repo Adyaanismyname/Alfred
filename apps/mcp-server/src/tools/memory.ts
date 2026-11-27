@@ -18,7 +18,6 @@ const Kind = z.enum([
 /** Single-user: the owner is resolved once per call from the database, never from tool arguments. */
 export interface MemoryToolDeps {
   memory: MemoryService;
-  ownerId: () => Promise<string>;
 }
 
 export function registerMemoryTools(server: McpServer, deps: ServerDeps, m: MemoryToolDeps): void {
@@ -45,7 +44,7 @@ export function registerMemoryTools(server: McpServer, deps: ServerDeps, m: Memo
       ),
     }),
     handler: async ({ query, limit }) => {
-      const found = await m.memory.search(await m.ownerId(), query, limit);
+      const found = await m.memory.search(query, limit);
       return {
         results: found.map((r) => ({
           id: r.id,
@@ -82,7 +81,7 @@ export function registerMemoryTools(server: McpServer, deps: ServerDeps, m: Memo
     }),
     handler: async ({ kind, key, content }, ctx) => {
       try {
-        const { memory, created } = await m.memory.create(await m.ownerId(), {
+        const { memory, created } = await m.memory.create({
           kind,
           key,
           content,

@@ -6,14 +6,13 @@ import type { TaskService } from '../task-service.js';
 export const AGENT_RUN_TASK = 'agent.run';
 
 export interface StartRun {
-  userId: string;
   message: string;
-  origin: 'telegram' | 'dashboard' | 'scheduler' | 'system';
+  origin: 'whatsapp' | 'api' | 'scheduler' | 'system';
   conversationId?: string;
   profile?: ModelProfile;
   correlationId?: string;
   priority?: number;
-  /** e.g. Telegram update id: retries of the same request create one run. */
+  /** e.g. WhatsApp message id: retries of the same request create one run. */
   idempotencyKey?: string;
 }
 
@@ -49,14 +48,13 @@ export class RunService {
           r.conversationId ??
           (
             await tx.conversation.findFirst({
-              where: { userId: r.userId },
               orderBy: { updatedAt: 'desc' },
               select: { id: true },
             })
           )?.id ??
-          (await tx.conversation.create({ data: { userId: r.userId } })).id;
+          (await tx.conversation.create({ data: {} })).id;
         const conv = await tx.conversation.findFirst({
-          where: { id: convId, userId: r.userId },
+          where: { id: convId },
           select: { id: true },
         });
         if (!conv) throw new Error('conversation not found');
@@ -64,7 +62,6 @@ export class RunService {
         const correlationId = r.correlationId ?? crypto.randomUUID();
         const run = await tx.agentRun.create({
           data: {
-            userId: r.userId,
             correlationId,
             origin: r.origin,
             profile: r.profile ?? 'fast',
@@ -76,7 +73,6 @@ export class RunService {
         await appendMessage(tx, conv.id, 'USER', r.message, run.id);
         const { task } = await this.tasks.create(
           {
-            userId: r.userId,
             type: AGENT_RUN_TASK,
             payload: { runId: run.id, profile: run.profile },
             correlationId,

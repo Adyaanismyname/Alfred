@@ -85,7 +85,7 @@ export class MemoryService {
     this.max = o.maxMemoriesPerUser ?? 2000;
   }
 
-  async create(userId: string, m: NewMemory): Promise<{ memory: MemoryView; created: boolean }> {
+  async create(m: NewMemory): Promise<{ memory: MemoryView; created: boolean }> {
     const content = m.content.trim();
     if (!content || content.length > 2000) throw new Error('memory content must be 1-2000 chars');
     if (looksSensitive(content)) throw new SensitiveContentError();
@@ -97,7 +97,7 @@ export class MemoryService {
 
     if (m.key) {
       const existing = await this.prisma.memory.findUnique({
-        where: { userId_key: { userId, key: m.key } },
+        where: { key: m.key },
         select: SELECT,
       });
       if (existing) {
@@ -121,10 +121,9 @@ export class MemoryService {
       }
     }
 
-    await this.enforceCap(userId);
+    await this.enforceCap();
     const created = await this.prisma.memory.create({
       data: {
-        userId,
         kind: m.kind,
         key: m.key,
         content,
@@ -141,17 +140,13 @@ export class MemoryService {
   }
 
   /** A human edit: becomes user-confirmed. */
-  async edit(
-    userId: string,
-    id: string,
-    patch: { content?: string; kind?: MemoryKind; key?: string | null },
-  ) {
+  async edit(id: string, patch: { content?: string; kind?: MemoryKind; key?: string | null }) {
     if (patch.content !== undefined) {
       if (!patch.content.trim() || patch.content.length > 2000) throw new Error('invalid content');
       if (looksSensitive(patch.content)) throw new SensitiveContentError();
     }
     const r = await this.prisma.memory.updateMany({
-      where: { id, userId },
+      where: { id },
       data: {
         ...patch,
         content: patch.content?.trim(),
@@ -165,21 +160,21 @@ export class MemoryService {
     return this.prisma.memory.findUnique({ where: { id }, select: SELECT });
   }
 
-  async confirm(userId: string, id: string) {
+  async confirm(id: string) {
     const r = await this.prisma.memory.updateMany({
-      where: { id, userId },
+      where: { id },
       data: { status: 'CONFIRMED', source: 'USER_CONFIRMED', confidence: 1 },
     });
     return r.count === 1;
   }
 
-  async delete(userId: string, id: string) {
-    return (await this.prisma.memory.deleteMany({ where: { id, userId } })).count === 1;
+  async delete(id: string) {
+    return (await this.prisma.memory.deleteMany({ where: { id } })).count === 1;
   }
 
-  async list(userId: string, f: { status?: MemoryStatus; kind?: MemoryKind; limit?: number } = {}) {
+  async list(f: { status?: MemoryStatus; kind?: MemoryKind; limit?: number } = {}) {
     return this.prisma.memory.findMany({
-      where: { userId, status: f.status, kind: f.kind, OR: notExpired() },
+      where: { status: f.status, kind: f.kind, OR: notExpired() },
       orderBy: { updatedAt: 'desc' },
       take: Math.min(f.limit ?? 50, 200),
       select: SELECT,
@@ -187,10 +182,9 @@ export class MemoryService {
   }
 
   /** Relational lookup; the right tool for anything with a known key/kind. */
-  async searchText(userId: string, q: string, limit = 10) {
+  async searchText(q: string, limit = 10) {
     return this.prisma.memory.findMany({
       where: {
-        userId,
         OR: [
           { content: { contains: q, mode: 'insensitive' } },
           { key: { contains: q, mode: 'insensitive' } },
@@ -203,11 +197,7 @@ export class MemoryService {
     });
   }
 
-  async searchSemantic(
-    userId: string,
-    q: string,
-    limit = 10,
-  ): Promise<Array<MemoryView & { score: number }>> {
+  async searchSemantic(q: string, limit = 10): Promise<Array<MemoryView & { score: number }>> {
     const e = this.o.embedder;
     if (!e) return [];
     const [vec] = await e.embed([q]);
@@ -216,7 +206,7 @@ export class MemoryService {
     const rows = await this.prisma.$queryRaw<Array<{ id: string; score: number }>>`
       SELECT id::text AS id, (1 - (embedding <=> ${lit}::vector))::float8 AS score
       FROM memories
-      WHERE "userId" = ${userId}::uuid AND "embeddingModel" = ${e.model} AND embedding IS NOT NULL
+      WHERE "embeddingModel" = ${e.model} AND embedding IS NOT NULL
         AND ("expiresAt" IS NULL OR "expiresAt" > now())
       ORDER BY embedding <=> ${lit}::vector
       LIMIT ${limit}`;
@@ -233,18 +223,14 @@ export class MemoryService {
   }
 
   /** Text matches first, then semantic matches; deduplicated. Semantic failures degrade to text only. */
-  async search(
-    userId: string,
-    q: string,
-    limit = 10,
-  ): Promise<Array<MemoryView & { via: 'text' | 'semantic' }>> {
-    const text = (await this.searchText(userId, q, limit)).map((m) => ({
+  async search(q: string, limit = 10): Promise<Array<MemoryView & { via: 'text' | 'semantic' }>> {
+    const text = (await this.searchText(q, limit)).map((m) => ({
       ...m,
       via: 'text' as const,
     }));
     let sem: Array<MemoryView & { via: 'semantic' }> = [];
     try {
-      sem = (await this.searchSemantic(userId, q, limit)).map(({ score: _s, ...m }) => ({
+      sem = (await this.searchSemantic(q, limit)).map(({ score: _s, ...m }) => ({
         ...m,
         via: 'semantic' as const,
       }));
@@ -256,10 +242,9 @@ export class MemoryService {
   }
 
   /** Confirmed items only: what is safe to place in the system prompt as "known about the user". */
-  async confirmedContext(userId: string, limit = 25) {
+  async confirmedContext(limit = 25) {
     return this.prisma.memory.findMany({
       where: {
-        userId,
         status: 'CONFIRMED',
         kind: { in: ['PREFERENCE', 'COMMUNICATION', 'RULE', 'ROUTINE', 'RESPONSIBILITY'] },
         OR: notExpired(),
@@ -274,11 +259,11 @@ export class MemoryService {
     return (await this.prisma.memory.deleteMany({ where: { expiresAt: { lt: now } } })).count;
   }
 
-  private async enforceCap(userId: string) {
-    const count = await this.prisma.memory.count({ where: { userId } });
+  private async enforceCap() {
+    const count = await this.prisma.memory.count();
     if (count < this.max) return;
     const victim = await this.prisma.memory.findFirst({
-      where: { userId, status: 'PROPOSED' },
+      where: { status: 'PROPOSED' },
       orderBy: { updatedAt: 'asc' },
       select: { id: true },
     });

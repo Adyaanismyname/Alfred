@@ -14,11 +14,13 @@
     "@alfred/config": "workspace:*",
     "@alfred/contracts": "workspace:*",
     "@alfred/database": "workspace:*",
+    "@alfred/integrations": "workspace:*",
     "@alfred/llm-provider": "workspace:*",
     "@alfred/mcp-client": "workspace:*",
     "@alfred/memory": "workspace:*",
     "@alfred/observability": "workspace:*",
     "@alfred/permissions": "workspace:*",
+    "@alfred/scheduler": "workspace:*",
     "@alfred/task-engine": "workspace:*",
     "zod": "4.6.7"
   },

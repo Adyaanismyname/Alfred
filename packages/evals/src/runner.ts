@@ -99,7 +99,7 @@ export async function runTask(
   const base = {
     runId: `eval-${task.id}`,
     correlationId: 'eval',
-    principal: { userId: 'eval-user', origin: 'system' as const, permissions: [] as string[] },
+    principal: { origin: 'system' as const, permissions: [] as string[] },
     profile: config.profile,
   };
   const systemPrompt = config.harness ? defaultSystemPrompt(TZ, NOW) : legacySystemPrompt();

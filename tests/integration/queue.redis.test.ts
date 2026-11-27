@@ -13,10 +13,9 @@ import { redisDescribe, resetDb, TEST_REDIS_URL, testPrisma } from '../helpers/d
 
 redisDescribe('BullMQ delivery (real Redis + Postgres)', () => {
   const prisma: PrismaClient = testPrisma();
-  let userId = '';
   let tasks: TaskService;
   beforeEach(async () => {
-    userId = (await resetDb(prisma)).id;
+    await resetDb(prisma);
     tasks = new TaskService(prisma);
   });
   afterAll(() => prisma.$disconnect());
@@ -46,7 +45,7 @@ redisDescribe('BullMQ delivery (real Redis + Postgres)', () => {
     const worker = startTaskWorker(conn, runner, { queueName: name });
     const dispatcher = new OutboxDispatcher(prisma, queue, { pollMs: 50 });
     try {
-      const { task } = await tasks.create({ userId, type: 't', payload: {}, correlationId: 'c' });
+      const { task } = await tasks.create({ type: 't', payload: {}, correlationId: 'c' });
       dispatcher.start();
       expect(
         await until(
@@ -91,14 +90,12 @@ redisDescribe('BullMQ delivery (real Redis + Postgres)', () => {
     );
     try {
       await tasks.create({
-        userId,
         type: 't',
         payload: { n: 'low' },
         correlationId: 'c',
         priority: 0,
       });
       await tasks.create({
-        userId,
         type: 't',
         payload: { n: 'high' },
         correlationId: 'c',
@@ -125,7 +122,7 @@ redisDescribe('BullMQ delivery (real Redis + Postgres)', () => {
       } as never,
       `alfred-test-${randomUUID()}`,
     );
-    await tasks.create({ userId, type: 't', payload: {}, correlationId: 'c' });
+    await tasks.create({ type: 't', payload: {}, correlationId: 'c' });
     const started = Date.now();
     const delivered = await new OutboxDispatcher(prisma, dead, { addTimeoutMs: 300 }).tick();
     expect(delivered).toBe(0);

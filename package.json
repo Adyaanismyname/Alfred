@@ -16,13 +16,15 @@
     "db:migrate": "pnpm --filter @alfred/database migrate:deploy",
     "demo": "pnpm --filter @alfred/agent-worker demo",
     "check:deps": "node scripts/check-deps.mjs",
-    "eval": "pnpm --filter @alfred/evals eval"
+    "eval": "pnpm --filter @alfred/evals eval",
+    "whatsapp:link": "node scripts/whatsapp-link.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.4",
     "eslint": "10.15.0",
     "prettier": "3.10.1",
+    "qrcode-terminal": "0.12.0",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",

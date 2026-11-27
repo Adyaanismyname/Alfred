@@ -41,7 +41,7 @@ function harness(steps: ScriptStep[], journalState: 'started' | 'already_started
       {
         runId: 'run-1',
         correlationId: 'c',
-        principal: { userId: 'owner', origin: 'dashboard', permissions: [] },
+        principal: { origin: 'api', permissions: [] },
         profile: 'fast',
         userMessage: 'go',
         ...extra,

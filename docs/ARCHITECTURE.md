@@ -7,16 +7,24 @@ lives in [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
 ## 1. System view
 
 ```
- Telegram ─┐                                   ┌──────────── private docker network ────────────┐
-           ├─► nginx (TLS) ─► api (NestJS) ──► │ postgres (pgvector)   redis (BullMQ)          │
- Dashboard ┘     ▲                 │           │                                                │
-                 │ other sites     ▼           │ agent-worker ──► Groq (HTTPS, egress only)     │
-            conf.d/*.conf      BullMQ queue ─► │      │                                         │
-                                               │      └─► mcp-client ─► mcp-server (private)    │
-                                               │ coding-worker ─► Claude Agent SDK (sandbox)    │
-                                               │ browser-worker ─► Playwright (LMS)             │
-                                               └────────────────────────────────────────────────┘
+ You ── WhatsApp ──► WAHA (GOWS)  ──signed webhook──► whatsapp-gateway ──┐   ┌── private docker network ─────────────┐
+                     (or Baileys inside the gateway)   ▲  │ durable outbox  ├──►│ postgres (pgvector)   redis (BullMQ)  │
+                                                       │  ▼                 │   │                                       │
+ You ── SSH / curl ─► (proxy: Traefik or nginx) ─► api (maintenance only) ──┘   │ agent-worker ──► Groq (egress only)   │
+                                                                                │   │ scheduler: briefings, follow-ups  │
+                                                                                │   └─► mcp-client ─► mcp-server        │
+                                                                                │ coding-worker (M5) · browser-worker (M4)│
+                                                                                └───────────────────────────────────────┘
 ```
+
+- **There is no dashboard, frontend or mobile app.** WhatsApp is the daily interface. The `api` is a private,
+  owner-token maintenance surface (health, QR linking, approvals from SSH, runs, memory). Single user by construction:
+  no user table, no `userId` columns, no registration, no roles, no billing (a test asserts the schema stays that way).
+- **whatsapp-gateway** (compose profile `whatsapp`, off by default) is the only process that knows WhatsApp exists.
+  Provider specifics live in `packages/whatsapp/src/transports/`; everything else works on a neutral `InboundMessage`.
+  The agent harness never sees a provider, a JID or a webhook.
+- The gateway and the agent worker never call each other. They meet in Postgres: inbound messages become runs
+  (`RunService`), and results, approval requests and notifications become rows in a durable outbox that the gateway sends.
 
 - **nginx is the only public ingress.** It terminates TLS and routes by hostname, so other
   apps can be hosted on the same VPS (see `infrastructure/nginx/`, `docs/DEPLOYMENT.md`).
@@ -36,18 +44,19 @@ apps/*     → anything above; packages never import apps
 database   → prisma only; agent-core never imports it (it depends on ports)
 ```
 
-`agent-core` has no knowledge of NestJS, Telegram, React, Prisma or Groq. It talks to ports:
+`agent-core` has no knowledge of NestJS, WhatsApp, Prisma or Groq. It talks to ports:
 `LlmProvider`, `ToolGateway`, `PermissionEngine`, an event callback. Adapters implement ports.
 
 ## 3. Trust boundaries
 
-| Boundary               | Trusted side | Untrusted input                           | Enforcement                                                                       |
-| ---------------------- | ------------ | ----------------------------------------- | --------------------------------------------------------------------------------- |
-| Client → api           | api          | request body, Telegram updates            | owner bearer token / Telegram user-id allowlist, zod validation, rate limit       |
-| LLM → agent            | agent-core   | model output (tool names, args)           | JSON parse, registry lookup, deterministic permission engine                      |
-| Tool result → LLM      | –            | emails, LMS text, web pages, repo content | wrapped as `untrusted` data, size-capped; can never alter policy                  |
-| agent → MCP server     | mcp-server   | tool calls                                | bearer token, private network, **independent** policy + HMAC approval-grant check |
-| coding-worker → Claude | host         | Claude actions, repo contents             | OS-level isolation (see SECURITY.md); SDK permissions are supplementary           |
+| Boundary               | Trusted side | Untrusted input                           | Enforcement                                                                                    |
+| ---------------------- | ------------ | ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Client → api           | api          | request body                              | owner bearer token, zod validation, rate limit                                                 |
+| WhatsApp → gateway     | gateway      | every message, media file, webhook        | HMAC-signed webhooks; `authorize()` owner-only gate before anything is stored; see WHATSAPP.md |
+| LLM → agent            | agent-core   | model output (tool names, args)           | JSON parse, registry lookup, deterministic permission engine                                   |
+| Tool result → LLM      | –            | emails, LMS text, web pages, repo content | wrapped as `untrusted` data, size-capped; can never alter policy                               |
+| agent → MCP server     | mcp-server   | tool calls                                | bearer token, private network, **independent** policy + HMAC approval-grant check              |
+| coding-worker → Claude | host         | Claude actions, repo contents             | OS-level isolation (see SECURITY.md); SDK permissions are supplementary                        |
 
 Policy is **declared once** in `packages/permissions/src/manifest.ts` and consumed by both the
 agent and the MCP server. MCP tool descriptions/annotations are never used to authorise.
@@ -108,7 +117,7 @@ each in its own migration. Timestamps are UTC (`timestamptz`).
 ## 9. Durable execution (Milestone 2)
 
 ```
-API / (Telegram, scheduler later)
+API / WhatsApp gateway / scheduler
   │  one DB transaction: Message + AgentRun + Task(QUEUED) + OutboxEvent
   ▼
 Postgres ──► OutboxDispatcher ──► BullMQ (Redis) ──► TaskRunner (claim) ──► handler
@@ -141,6 +150,26 @@ Postgres ──► OutboxDispatcher ──► BullMQ (Redis) ──► TaskRunne
   is only for fuzzy recall and is opt-in. Conversation context is budgeted and older turns are compacted
   into a rolling summary by the cheap model, with the transcript framed as data.
 
-## 10. Milestones
+## 10. WhatsApp channel and personal-assistant behaviour
+
+See [WHATSAPP.md](./WHATSAPP.md) for risks, setup and operation. Shape:
+
+```
+WhatsApp ─► transport (WAHA | Baileys | fake) ─► authorize() ─► channel_messages (dedupe, RECEIVED)
+   ─► media: STT / vision / PDF text ─► BUFFERED ─► batcher (quiet period) ─► approval intent? ─► ApprovalService.decide
+                                                                          └─► RunService.start (key wa:<id>) ─► worker
+worker ─► run result / approval request / notification ─► Settler ─► channel_outbound ─► paced sender ─► transport
+scheduler (in agent-worker): briefings ─► runs;  responsibilities due ─► Notification ─► outbound
+```
+
+- Everything is a durable row: nothing is held in a process's memory that would lose a message on restart.
+- The **outbox** is the only way anything reaches you: ordered, paced, idempotent by key, retried, held while the link is
+  down, with an out-of-band alert if delivery is impossible.
+- **Responsibilities** are Alfred's memory of what you must do. The model supplies a title and a due time; _when_ to
+  remind you is code (`packages/scheduler/src/followup.ts`).
+- **Briefings** are runs started by the scheduler from fixed templates, so a prompt injection cannot create standing instructions.
+- Time-driven work lives in the always-on `agent-worker` so it keeps happening when your phone and laptop are off.
+
+## 11. Milestones
 
 See IMPLEMENTATION_STATUS.md for per-milestone state.

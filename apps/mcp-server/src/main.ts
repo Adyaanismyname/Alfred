@@ -1,5 +1,5 @@
 import { baseEnv, embeddingsEnv, mcpServerEnv, parseEnv } from '@alfred/config';
-import { createPrisma, ensureOwnerUser, PostgresNonceStore } from '@alfred/database';
+import { createPrisma, PostgresNonceStore } from '@alfred/database';
 import { MemoryService, OpenAiCompatibleEmbeddings } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
 import { createMcpHttpServer } from './server.js';
@@ -17,7 +17,6 @@ const embedder = emb.EMBEDDINGS_BASE_URL
     })
   : undefined;
 const memory = new MemoryService(prisma, { embedder, onWarn: (m, c) => log.warn(c, m) });
-let ownerId: Promise<string> | undefined;
 
 const s = createMcpHttpServer({
   authToken: env.MCP_AUTH_TOKEN,
@@ -26,11 +25,8 @@ const s = createMcpHttpServer({
   defaultTimezone: env.USER_TIMEZONE,
   log,
   nonces: new PostgresNonceStore(prisma), // replay protection survives restarts
-  memory: {
-    memory,
-    ownerId: () =>
-      (ownerId ??= ensureOwnerUser(prisma, { timezone: env.USER_TIMEZONE }).then((u) => u.id)),
-  },
+  memory: { memory },
+  assistant: { prisma, timezone: env.USER_TIMEZONE },
 });
 
 s.http.listen(env.MCP_PORT, '0.0.0.0', () =>

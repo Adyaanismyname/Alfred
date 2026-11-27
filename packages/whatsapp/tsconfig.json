@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "outDir": "dist", "rootDir": "src" },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"],
+  "references": [
+    { "path": "../database" },
+    { "path": "../integrations" },
+    { "path": "../observability" },
+    { "path": "../task-engine" }
+  ]
+}

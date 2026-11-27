@@ -39,17 +39,16 @@ export async function appendMessage(
 export class ConversationService {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async create(userId: string, title?: string) {
-    return this.prisma.conversation.create({ data: { userId, title } });
+  async create(title?: string) {
+    return this.prisma.conversation.create({ data: { title } });
   }
 
   /** Newest conversation or a fresh one; keeps chat surfaces simple (Telegram has one thread). */
-  async getOrCreateDefault(userId: string) {
+  async getOrCreateDefault() {
     const c = await this.prisma.conversation.findFirst({
-      where: { userId },
       orderBy: { updatedAt: 'desc' },
     });
-    return c ?? this.create(userId);
+    return c ?? this.create();
   }
 
   /** Atomic append: the conversation row is locked while the next `seq` is computed. */

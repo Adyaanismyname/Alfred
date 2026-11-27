@@ -14,7 +14,7 @@ Update the status file at the end of every milestone.
 
 ## Rules that must not erode
 
-- Core (`agent-core`, `permissions`, `contracts`) must not import NestJS, Telegram, React, Prisma
+- Core (`agent-core`, `permissions`, `contracts`) must not import NestJS, WhatsApp, Prisma
   or a concrete LLM provider. Infrastructure plugs in through ports.
 - **Policy lives in `packages/permissions/src/manifest.ts`.** Never derive authorization from MCP
   descriptions/annotations. A tool without a manifest entry must stay unusable.
@@ -37,6 +37,15 @@ Update the status file at the end of every milestone.
 - Anything returned by the API must use explicit `select`s: approval grants/nonces are never exposed.
 - Don't throw inside a Prisma `$transaction` after writing something you want to keep (it rolls back).
 
+- **Single user, no dashboard.** No `userId`/tenant columns, no registration, no roles, no billing, no web UI or app:
+  WhatsApp is the interface; administration is SSH plus the owner-token API. A DB test fails if the schema grows a user table.
+- **Provider-specific WhatsApp code lives only in `packages/whatsapp/src/transports/`.** Everything else uses the neutral
+  `InboundMessage`/`WhatsAppTransport`. The agent harness must never learn a JID, a webhook or a provider name.
+- WhatsApp is unofficial and off by default (`WHATSAPP_PROVIDER=none`, risk acknowledgement required). Baileys is not a
+  dependency; never add it (or any "baileys-*" fork) without the user's explicit approval (see docs/WHATSAPP.md).
+- Owner-only: every inbound message passes `authorize()` before anything is stored. Approvals by chat are decided by
+  deterministic code (`intent.ts`), never by a model; only a message that is entirely a yes/no counts. Never widen it.
+- Nothing is sent to WhatsApp inline: always enqueue into `channel_outbound` (idempotent key). Only the owner's chat is a recipient.
 - Reliability is architecture (`docs/RELIABILITY.md`): never loosen `grounding.ts` or the answer flow to make a
   model "pass". Run `pnpm test` (the 60-task oracle must stay at 100%) and, with a key, `pnpm eval`.
 - Tool contracts: structured output with a declared `outputSchema`, and every instant returned in UTC AND local time

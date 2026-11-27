@@ -1,12 +1,11 @@
 import { z } from 'zod';
 
 // ---------- identity / origin ----------
-export const RequestOrigin = z.enum(['telegram', 'dashboard', 'scheduler', 'system', 'delegated']);
+export const RequestOrigin = z.enum(['whatsapp', 'api', 'scheduler', 'system', 'delegated']);
 export type RequestOrigin = z.infer<typeof RequestOrigin>;
 
 /** Who is acting. Single-user deployment: `owner` holds every non-restricted permission. */
 export const Principal = z.object({
-  userId: z.string().min(1),
   origin: RequestOrigin,
   permissions: z.array(z.string()).default([]),
 });
@@ -87,7 +86,7 @@ export const AgentLimits = z.object({
 });
 export type AgentLimits = z.infer<typeof AgentLimits>;
 
-// ---------- events (published to dashboard / Telegram, persisted in M2) ----------
+// ---------- events (published to dashboard / WhatsApp, persisted in M2) ----------
 export type AgentEvent =
   | { type: 'run.started'; runId: string; correlationId: string }
   | {

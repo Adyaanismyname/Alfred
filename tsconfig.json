@@ -1,21 +1,62 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/config" },
-    { "path": "packages/contracts" },
-    { "path": "packages/observability" },
-    { "path": "packages/permissions" },
-    { "path": "packages/toolkit" },
-    { "path": "packages/llm-provider" },
-    { "path": "packages/agent-core" },
-    { "path": "packages/mcp-client" },
-    { "path": "packages/database" },
-    { "path": "packages/memory" },
-    { "path": "packages/integrations" },
-    { "path": "packages/task-engine" },
-    { "path": "packages/evals" },
-    { "path": "apps/api" },
-    { "path": "apps/agent-worker" },
-    { "path": "apps/mcp-server" }
+    {
+      "path": "packages/config"
+    },
+    {
+      "path": "packages/contracts"
+    },
+    {
+      "path": "packages/observability"
+    },
+    {
+      "path": "packages/permissions"
+    },
+    {
+      "path": "packages/toolkit"
+    },
+    {
+      "path": "packages/llm-provider"
+    },
+    {
+      "path": "packages/agent-core"
+    },
+    {
+      "path": "packages/mcp-client"
+    },
+    {
+      "path": "packages/database"
+    },
+    {
+      "path": "packages/memory"
+    },
+    {
+      "path": "packages/integrations"
+    },
+    {
+      "path": "packages/task-engine"
+    },
+    {
+      "path": "packages/evals"
+    },
+    {
+      "path": "packages/whatsapp"
+    },
+    {
+      "path": "packages/scheduler"
+    },
+    {
+      "path": "apps/api"
+    },
+    {
+      "path": "apps/agent-worker"
+    },
+    {
+      "path": "apps/mcp-server"
+    },
+    {
+      "path": "apps/whatsapp-gateway"
+    }
   ]
 }
