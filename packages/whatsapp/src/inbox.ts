@@ -149,7 +149,16 @@ export class Inbox {
           throw new UserFacing(
             'I got your voice note, but speech-to-text is not set up, so I could not listen to it. Please type it for now.',
           );
-        derived = await this.d.media.transcribe(data, media.mimetype, filename).catch(() => {
+        derived = await this.d.media.transcribe(data, media.mimetype, filename).catch((e) => {
+          // the cause (an HTTP status, never audio or text) goes to the log so a failure can be diagnosed
+          this.d.log?.warn(
+            {
+              err: e instanceof Error ? e.message : String(e),
+              mime: media.mimetype,
+              bytes: data.byteLength,
+            },
+            'transcription failed',
+          );
           throw new UserFacing(
             'I could not transcribe that voice note. Please try again or type it.',
           );

@@ -168,3 +168,14 @@ describe('approval prompts are built from the real arguments', () => {
     expect(t).toMatch(/say yes to go ahead/);
   });
 });
+
+describe('audio file names for speech-to-text', () => {
+  it('always ends in an extension Groq accepts, derived from the mime type', async () => {
+    const { audioFilename } = await import('./media/groq.js');
+    expect(audioFilename('voice-AB12', 'audio/ogg; codecs=opus')).toBe('voice-AB12.ogg');
+    expect(audioFilename('note', 'audio/mpeg')).toBe('note.mp3');
+    expect(audioFilename('clip.oga', 'audio/ogg')).toBe('clip.ogg');
+    expect(audioFilename('a.wav', 'audio/wav')).toBe('a.wav');
+    expect(audioFilename('x', 'application/octet-stream')).toBe('x.ogg');
+  });
+});
