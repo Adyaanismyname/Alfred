@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, lint, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: alfred
+          POSTGRES_PASSWORD: alfred
+          POSTGRES_DB: alfred_test # the test helper refuses any other database name
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U alfred -d alfred_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://alfred:alfred@localhost:5432/alfred_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm install -g pnpm@12.23.0
+      - run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client
+        run: pnpm db:generate
+      - name: Apply migrations to the test database
+        run: pnpm --filter @alfred/database migrate:deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+      - name: Schema matches migrations (no drift)
+        run: pnpm --filter @alfred/database exec prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+      - name: Typecheck (tsc -b)
+        run: pnpm build
+      - name: Lint
+        run: pnpm lint
+      - name: Formatting
+        run: npx prettier --check .
+      - name: Undeclared dependency audit
+        run: pnpm check:deps
+      - name: Tests (unit + Postgres/Redis integration)
+        run: pnpm test
+      - name: Fail if any suite was skipped
+        # DB suites silently skip without TEST_DATABASE_URL; in CI that would hide a broken setup.
+        run: |
+          pnpm exec vitest run --reporter=json --outputFile=vitest.json
+          node -e "const r=require('./vitest.json'); if(r.numPendingTests>0||r.numFailedTests>0){console.error('skipped:',r.numPendingTests,'failed:',r.numFailedTests);process.exit(1)} console.log('passed:',r.numPassedTests)"
+
+  images:
+    name: Build container images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: api, target: runtime }
+          - { app: mcp-server, target: runtime }
+          - { app: agent-worker, target: runtime }
+          - { app: api, target: migrate }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build ${{ matrix.app }} (${{ matrix.target }})
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infrastructure/docker/Dockerfile
+          target: ${{ matrix.target }}
+          build-args: APP=${{ matrix.app }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.app }}-${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}-${{ matrix.target }}
+
+  compose:
+    name: Validate Compose files and nginx config
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose files parse (with a generated .env)
+        run: |
+          ./infrastructure/deployment/init-env.sh ci.example.test
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.standalone.yml config --quiet
+      - name: Base compose publishes no host ports (Dokploy's Traefik owns 80/443)
+        run: |
+          if docker compose config | grep -q "published:"; then echo "base compose must not publish ports" >&2; exit 1; fi
+      - name: nginx accepts the rendered config
+        run: |
+          mkdir -p certs/live/ci.example.test webroot
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj "/CN=ci.example.test" \
+            -keyout certs/live/ci.example.test/privkey.pem -out certs/live/ci.example.test/fullchain.pem 2>/dev/null
+          docker run --rm -e ALFRED_DOMAIN=ci.example.test \
+            -v "$PWD/infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/infrastructure/nginx/templates:/etc/nginx/templates:ro" \
+            -v "$PWD/infrastructure/nginx/sites:/etc/nginx/sites.d:ro" \
+            -v "$PWD/certs:/etc/letsencrypt:ro" -v "$PWD/webroot:/var/www/certbot:ro" \
+            nginx:1.28-alpine nginx -t
+      - name: Shell scripts parse
+        run: for f in infrastructure/deployment/*.sh infrastructure/nginx/docker-entrypoint.d/*.sh; do bash -n "$f"; done

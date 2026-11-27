@@ -1,0 +1,27 @@
+{
+  "name": "@alfred/llm-provider",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./groq": {
+      "types": "./dist/groq.d.ts",
+      "default": "./dist/groq.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@alfred/contracts": "workspace:*",
+    "groq-sdk": "1.6.0"
+  }
+}

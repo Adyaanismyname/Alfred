@@ -1,0 +1,762 @@
+// Alfred persistent state. Source of truth for business state; Redis only holds queues/ephemera.
+// All timestamps are UTC (timestamptz). Milestone 1 core: runs, tool calls, approvals, audit.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum RunStatus {
+  CREATED
+  QUEUED
+  RUNNING
+  WAITING_APPROVAL
+  WAITING_AUTH
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  TIMED_OUT
+  RECONCILIATION_REQUIRED
+}
+
+enum ToolCallStatus {
+  PLANNED // persisted BEFORE execution so a crash can be reconciled
+  DENIED
+  AWAITING_APPROVAL
+  RUNNING
+  SUCCEEDED
+  FAILED
+  UNKNOWN_OUTCOME // crashed/timed out during a side effect: reconcile, never auto-retry
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  CONSUMED
+}
+
+model User {
+  id          String   @id @default(uuid()) @db.Uuid
+  displayName String
+  timezone    String   @default("Asia/Karachi")
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  runs                AgentRun[]
+  approvals           Approval[]
+  tasks               Task[]
+  conversations       Conversation[]
+  memories            Memory[]
+  integrationAccounts IntegrationAccount[]
+  importanceRules     ImportanceRule[]
+  notifications       Notification[]
+  settings            Setting[]
+  automations         Automation[]
+
+  @@map("users")
+}
+
+model AgentRun {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  correlationId    String
+  origin           String
+  profile          String
+  status           RunStatus @default(CREATED)
+  /// Caller-supplied key making run creation idempotent (e.g. Telegram update id).
+  idempotencyKey   String?   @unique
+  parentRunId      String?   @db.Uuid
+  conversationId   String?   @db.Uuid
+  depth            Int       @default(0)
+  iterations       Int       @default(0)
+  toolCallCount    Int       @default(0)
+  inputTokens      Int       @default(0)
+  outputTokens     Int       @default(0)
+  /// Estimate from configured prices, NOT provider billing.
+  estimatedCostUsd Decimal   @default(0) @db.Decimal(12, 6)
+  limitHit         String?
+  failureReason    String?
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  startedAt        DateTime? @db.Timestamptz(3)
+  finishedAt       DateTime? @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
+
+  user         User          @relation(fields: [userId], references: [id])
+  parent       AgentRun?     @relation("RunTree", fields: [parentRunId], references: [id])
+  children     AgentRun[]    @relation("RunTree")
+  toolCalls    ToolCall[]
+  approvals    Approval[]
+  messages     RunMessage[]
+  conversation Conversation? @relation(fields: [conversationId], references: [id])
+  task         Task?
+  usage        ModelUsage[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([status])
+  @@index([correlationId])
+  @@map("agent_runs")
+}
+
+model ToolCall {
+  id             String         @id @default(uuid()) @db.Uuid
+  runId          String         @db.Uuid
+  /// The id the LLM provider assigned; unique per run to keep message ordering reproducible.
+  providerCallId String
+  tool           String
+  args           Json
+  actionHash     String
+  status         ToolCallStatus @default(PLANNED)
+  outcome        String?
+  idempotencyKey String         @unique
+  /// True when the tool has external side effects: never re-executed after a crash.
+  sideEffect     Boolean        @default(false)
+  grantNonce     String?
+  durationMs     Int?
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  completedAt    DateTime?      @db.Timestamptz(3)
+
+  run       AgentRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
+  approvals Approval[]
+
+  @@unique([runId, providerCallId])
+  @@index([tool, createdAt])
+  @@map("tool_calls")
+}
+
+model Approval {
+  id             String         @id @default(uuid()) @db.Uuid
+  userId         String         @db.Uuid
+  runId          String         @db.Uuid
+  toolCallId     String?        @db.Uuid
+  /// The LLM provider's tool_call id inside the run's message log.
+  providerCallId String
+  tool           String
+  account        String
+  /// Exact action payload shown to the user; the approval is bound to its hash.
+  args           Json
+  actionHash     String
+  status         ApprovalStatus @default(PENDING)
+  /// Nonce of the issued grant; the MCP server consumes it on use.
+  grantNonce     String?        @unique
+  /// Signed grant issued on approval (single-use; also consumed in the journal).
+  grant          Json?
+  /// Human-readable summary of what will happen (e.g. a draft's recipient and subject), fetched by a read-only tool.
+  preview        Json?
+  expiresAt      DateTime       @db.Timestamptz(3)
+  decidedAt      DateTime?      @db.Timestamptz(3)
+  decidedVia     String? // telegram | dashboard
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+
+  user     User      @relation(fields: [userId], references: [id])
+  run      AgentRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  toolCall ToolCall? @relation(fields: [toolCallId], references: [id])
+
+  @@unique([runId, providerCallId])
+  @@index([status, expiresAt])
+  @@index([runId])
+  @@map("approvals")
+}
+
+model AuditLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  at            DateTime @default(now()) @db.Timestamptz(3)
+  actor         String // user:<id> | system | agent:<runId>
+  action        String
+  resourceType  String
+  resourceId    String?
+  correlationId String?
+  /// Never store secrets, tokens or message bodies here.
+  details       Json?
+
+  @@index([at])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------- Milestone 2
+
+enum TaskStatus {
+  CREATED // waiting on dependencies
+  QUEUED
+  RUNNING
+  WAITING_APPROVAL
+  WAITING_AUTH
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  TIMED_OUT
+  RECONCILIATION_REQUIRED
+}
+
+/// Durable unit of background work. An agent run is one `type` of task; coding jobs etc. are others.
+/// Postgres is authoritative; BullMQ jobs are only a delivery mechanism (see OutboxEvent).
+model Task {
+  id                String     @id @default(uuid()) @db.Uuid
+  userId            String     @db.Uuid
+  type              String
+  status            TaskStatus @default(CREATED)
+  /// Higher runs sooner.
+  priority          Int        @default(0)
+  payload           Json
+  result            Json?
+  correlationId     String
+  idempotencyKey    String?    @unique
+  runId             String?    @unique @db.Uuid
+  attemptCount      Int        @default(0)
+  maxAttempts       Int        @default(3)
+  /// Not claimable before this time (retry backoff).
+  availableAt       DateTime   @default(now()) @db.Timestamptz(3)
+  workerId          String?
+  heartbeatAt       DateTime?  @db.Timestamptz(3)
+  cancelRequestedAt DateTime?  @db.Timestamptz(3)
+  lastError         String?
+  createdAt         DateTime   @default(now()) @db.Timestamptz(3)
+  startedAt         DateTime?  @db.Timestamptz(3)
+  finishedAt        DateTime?  @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @db.Timestamptz(3)
+
+  user       User             @relation(fields: [userId], references: [id])
+  run        AgentRun?        @relation(fields: [runId], references: [id])
+  attempts   TaskAttempt[]
+  events     TaskEvent[]
+  dependsOn  TaskDependency[] @relation("Dependent")
+  dependedBy TaskDependency[] @relation("DependsOn")
+
+  @@index([status, availableAt])
+  @@index([status, heartbeatAt])
+  @@index([type, status])
+  @@map("tasks")
+}
+
+model TaskAttempt {
+  id         String    @id @default(uuid()) @db.Uuid
+  taskId     String    @db.Uuid
+  number     Int
+  workerId   String
+  startedAt  DateTime  @default(now()) @db.Timestamptz(3)
+  finishedAt DateTime? @db.Timestamptz(3)
+  outcome    String?
+  error      String?
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, number])
+  @@map("task_attempts")
+}
+
+model TaskDependency {
+  taskId      String @db.Uuid
+  dependsOnId String @db.Uuid
+
+  task      Task @relation("Dependent", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOn Task @relation("DependsOn", fields: [dependsOnId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, dependsOnId])
+  @@map("task_dependencies")
+}
+
+/// Append-only execution history; the dashboard rebuilds timelines from it.
+model TaskEvent {
+  id     Int      @id @default(autoincrement())
+  taskId String   @db.Uuid
+  at     DateTime @default(now()) @db.Timestamptz(3)
+  type   String
+  /// Never contains secrets or message bodies.
+  data   Json?
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, id])
+  @@map("task_events")
+}
+
+/// Transactional outbox: written in the same transaction as the state change, then delivered to Redis.
+model OutboxEvent {
+  id           String    @id @default(uuid()) @db.Uuid
+  type         String
+  payload      Json
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  availableAt  DateTime  @default(now()) @db.Timestamptz(3)
+  dispatchedAt DateTime? @db.Timestamptz(3)
+  attempts     Int       @default(0)
+  lastError    String?
+
+  @@index([dispatchedAt, availableAt])
+  @@map("outbox_events")
+}
+
+/// Durable single-use store for approval-grant nonces (shared by API/worker/MCP server).
+model ConsumedNonce {
+  nonce      String   @id
+  expiresAt  DateTime @db.Timestamptz(3)
+  consumedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@map("consumed_nonces")
+}
+
+/// Exact message log of an agent run (what was sent to / returned by the LLM), for crash recovery.
+model RunMessage {
+  runId      String  @db.Uuid
+  seq        Int
+  role       String
+  content    String?
+  toolCalls  Json?
+  toolCallId String?
+
+  run AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@id([runId, seq])
+  @@map("run_messages")
+}
+
+model ModelUsage {
+  id               String   @id @default(uuid()) @db.Uuid
+  runId            String?  @db.Uuid
+  at               DateTime @default(now()) @db.Timestamptz(3)
+  provider         String
+  model            String
+  inputTokens      Int
+  outputTokens     Int
+  /// Estimate from configured prices, NOT provider billing.
+  estimatedCostUsd Decimal  @db.Decimal(12, 6)
+  latencyMs        Int
+
+  run AgentRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+  @@index([at])
+  @@map("model_usage")
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+/// User-visible conversation (final turns only; tool-level detail lives in RunMessage).
+model Conversation {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @db.Uuid
+  title             String?
+  /// Rolling summary of messages with seq <= summarizedUpToSeq.
+  summary           String?
+  summarizedUpToSeq Int      @default(0)
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
+
+  user     User       @relation(fields: [userId], references: [id])
+  messages Message[]
+  runs     AgentRun[]
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("conversations")
+}
+
+model Message {
+  id             String      @id @default(uuid()) @db.Uuid
+  conversationId String      @db.Uuid
+  seq            Int
+  role           MessageRole
+  content        String
+  runId          String?     @db.Uuid
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, seq])
+  @@map("messages")
+}
+
+enum MemoryKind {
+  PREFERENCE
+  PROJECT
+  CONTACT
+  COURSE
+  RESPONSIBILITY
+  ROUTINE
+  COMMUNICATION
+  RULE
+  FACT
+}
+
+enum MemoryStatus {
+  PROPOSED // inferred by the model; never treated as fact
+  CONFIRMED
+}
+
+enum MemorySource {
+  USER_STATED
+  USER_CONFIRMED
+  LLM_INFERRED
+  INTEGRATION
+}
+
+model Memory {
+  id             String                 @id @default(uuid()) @db.Uuid
+  userId         String                 @db.Uuid
+  kind           MemoryKind
+  /// Optional stable handle, e.g. "supervisor" or "email.signature".
+  key            String?
+  content        String
+  status         MemoryStatus           @default(PROPOSED)
+  source         MemorySource
+  /// Where it came from (conversation/run/message id), for provenance.
+  sourceRef      String?
+  confidence     Float                  @default(0.5)
+  /// Retention: purged after this time.
+  expiresAt      DateTime?              @db.Timestamptz(3)
+  createdAt      DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime               @updatedAt @db.Timestamptz(3)
+  embeddingModel String?
+  /// pgvector; dimension-agnostic column (see docs). Written/queried via raw SQL only.
+  embedding      Unsupported("vector")?
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, key])
+  @@index([userId, status, kind])
+  @@map("memories")
+}
+
+// ---------------------------------------------------------------- Milestones 4 + 6
+
+enum IntegrationProvider {
+  GOOGLE
+  MOODLE
+  QALAM
+}
+
+enum AccountStatus {
+  CONNECTED
+  NEEDS_REAUTH
+  DISCONNECTED
+  ERROR
+}
+
+model IntegrationAccount {
+  id            String              @id @default(uuid()) @db.Uuid
+  userId        String              @db.Uuid
+  provider      IntegrationProvider
+  /// What the user sees and what agents pass as `account` (an email address or e.g. "nust-lms").
+  label         String
+  /// Provider-side identity, to prevent duplicate connections.
+  externalId    String
+  status        AccountStatus       @default(CONNECTED)
+  /// OAuth scopes actually granted, or capability names for non-OAuth providers.
+  scopes        String[]
+  /// Non-secret, provider-specific settings (e.g. LMS baseUrl and allowed hosts).
+  config        Json?
+  authError     String?
+  authErrorAt   DateTime?           @db.Timestamptz(3)
+  connectedAt   DateTime            @default(now()) @db.Timestamptz(3)
+  lastSyncAt    DateTime?           @db.Timestamptz(3)
+  lastSuccessAt DateTime?           @db.Timestamptz(3)
+  updatedAt     DateTime            @updatedAt @db.Timestamptz(3)
+
+  user        User                  @relation(fields: [userId], references: [id])
+  credentials EncryptedCredential[]
+  syncStates  SyncState[]
+  emails      EmailRecord[]
+  courses     AcademicCourse[]
+  records     AcademicRecord[]
+  eventRefs   CalendarEventRef[]
+
+  @@unique([userId, provider, externalId])
+  @@unique([userId, label])
+  @@map("integration_accounts")
+}
+
+/// AES-256-GCM sealed secrets. Plaintext never touches the database or logs.
+model EncryptedCredential {
+  id         String    @id @default(uuid()) @db.Uuid
+  accountId  String    @db.Uuid
+  /// oauth_refresh_token | oauth_access_token | api_token | browser_state
+  kind       String
+  ciphertext Bytes
+  iv         Bytes
+  tag        Bytes
+  keyVersion Int
+  expiresAt  DateTime? @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, kind])
+  @@map("encrypted_credentials")
+}
+
+/// One-time OAuth `state` + PKCE verifier. Consumed on callback; expires quickly.
+model OAuthState {
+  state          String              @id
+  userId         String              @db.Uuid
+  provider       IntegrationProvider
+  /// PKCE verifier sealed with AES-GCM, as base64 "iv.tag.ciphertext".
+  sealedVerifier String
+  features       String[]
+  createdAt      DateTime            @default(now()) @db.Timestamptz(3)
+  expiresAt      DateTime            @db.Timestamptz(3)
+  usedAt         DateTime?           @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@map("oauth_states")
+}
+
+model SyncState {
+  id                  String    @id @default(uuid()) @db.Uuid
+  accountId           String    @db.Uuid
+  /// gmail.history | lms.full
+  kind                String
+  /// Gmail historyId etc.
+  cursor              String?
+  lastRunAt           DateTime? @db.Timestamptz(3)
+  lastSuccessAt       DateTime? @db.Timestamptz(3)
+  lastError           String?
+  consecutiveFailures Int       @default(0)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, kind])
+  @@map("sync_states")
+}
+
+enum EmailCategory {
+  IMPORTANT
+  ACTION_REQUIRED
+  ACADEMIC
+  ROUTINE
+  PROMOTIONAL
+}
+
+/// Metadata only. Bodies are fetched on demand and never stored.
+model EmailRecord {
+  id              String        @id @default(uuid()) @db.Uuid
+  accountId       String        @db.Uuid
+  gmailId         String
+  threadId        String
+  fromAddr        String
+  fromName        String?
+  subject         String
+  snippet         String
+  internalDate    DateTime      @db.Timestamptz(3)
+  labelIds        String[]
+  unread          Boolean
+  hasAttachments  Boolean       @default(false)
+  category        EmailCategory
+  importanceScore Int
+  matchedRule     String?
+  firstSeenAt     DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, gmailId])
+  @@index([accountId, internalDate(sort: Desc)])
+  @@index([accountId, category, unread])
+  @@map("email_records")
+}
+
+enum RuleKind {
+  SENDER
+  DOMAIN
+  SUBJECT_CONTAINS
+}
+
+model ImportanceRule {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @db.Uuid
+  kind      RuleKind
+  pattern   String
+  category  EmailCategory
+  boost     Int           @default(50)
+  enabled   Boolean       @default(true)
+  note      String?
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, kind, pattern])
+  @@map("importance_rules")
+}
+
+model CalendarEventRef {
+  id        String   @id @default(uuid()) @db.Uuid
+  accountId String   @db.Uuid
+  eventId   String
+  /// Stable idempotency key so the same logical event is never created twice.
+  alfredKey String
+  /// e.g. the AcademicRecord this reminder belongs to
+  sourceRef String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, alfredKey])
+  @@map("calendar_event_refs")
+}
+
+model AcademicCourse {
+  id         String   @id @default(uuid()) @db.Uuid
+  accountId  String   @db.Uuid
+  externalId String
+  code       String?
+  name       String
+  term       String?
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  records AcademicRecord[]
+
+  @@unique([accountId, externalId])
+  @@map("academic_courses")
+}
+
+enum AcademicKind {
+  ASSIGNMENT
+  ANNOUNCEMENT
+  QUIZ
+  GRADE
+  MATERIAL
+}
+
+model AcademicRecord {
+  id            String       @id @default(uuid()) @db.Uuid
+  accountId     String       @db.Uuid
+  courseId      String       @db.Uuid
+  kind          AcademicKind
+  externalId    String
+  title         String
+  body          String?
+  dueAt         DateTime?    @db.Timestamptz(3)
+  openAt        DateTime?    @db.Timestamptz(3)
+  postedAt      DateTime?    @db.Timestamptz(3)
+  score         Float?
+  maxScore      Float?
+  url           String?
+  /// Where this came from (API function or page URL): provenance for every record.
+  sourceRef     String
+  contentHash   String
+  firstSeenAt   DateTime     @default(now()) @db.Timestamptz(3)
+  lastSeenAt    DateTime     @db.Timestamptz(3)
+  lastChangedAt DateTime     @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  course  AcademicCourse     @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  changes RecordChange[]
+
+  @@unique([accountId, kind, externalId])
+  @@index([kind, dueAt])
+  @@index([courseId, kind])
+  @@map("academic_records")
+}
+
+model RecordChange {
+  id       Int      @id @default(autoincrement())
+  recordId String   @db.Uuid
+  at       DateTime @default(now()) @db.Timestamptz(3)
+  /// CREATED | UPDATED
+  change   String
+  /// Only the fields that changed: { field: [before, after] }
+  diff     Json?
+
+  record AcademicRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  @@index([recordId, id])
+  @@map("record_changes")
+}
+
+enum NotificationStatus {
+  PENDING
+  DELIVERED
+  SUPPRESSED
+  FAILED
+}
+
+/// Channel-agnostic outbox of things the user should know. Channels (WhatsApp, planned) consume it.
+model Notification {
+  id          String             @id @default(uuid()) @db.Uuid
+  userId      String             @db.Uuid
+  kind        String
+  /// Stable id of the underlying fact (e.g. "email:<gmailId>"): one notification per fact, ever.
+  dedupeKey   String             @unique
+  title       String
+  body        String
+  data        Json?
+  status      NotificationStatus @default(PENDING)
+  channel     String?
+  /// Not delivered before this time (quiet hours defer instead of drop).
+  availableAt DateTime           @default(now()) @db.Timestamptz(3)
+  attempts    Int                @default(0)
+  lastError   String?
+  deliveredAt DateTime?          @db.Timestamptz(3)
+  readAt      DateTime?          @db.Timestamptz(3)
+  createdAt   DateTime           @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([status, availableAt])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model Setting {
+  userId String @db.Uuid
+  key    String
+  value  Json
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@id([userId, key])
+  @@map("settings")
+}
+
+enum ScheduleKind {
+  CRON
+  INTERVAL
+}
+
+enum AutomationStatus {
+  ACTIVE
+  PENDING_CONFIRMATION
+}
+
+enum AutomationOrigin {
+  DEFAULT
+  USER
+  ASSISTANT
+}
+
+/// A recurring workflow. `kind` is an allowlisted workflow name, never code.
+model Automation {
+  id              String           @id @default(uuid()) @db.Uuid
+  userId          String           @db.Uuid
+  name            String
+  kind            String
+  enabled         Boolean          @default(false)
+  status          AutomationStatus @default(ACTIVE)
+  origin          AutomationOrigin @default(USER)
+  scheduleKind    ScheduleKind
+  cron            String?
+  intervalMinutes Int?
+  timezone        String
+  /// Validated per-kind parameters.
+  config          Json             @default("{}")
+  /// If the scheduler was down and a slot is later than this, skip it instead of running late.
+  catchUpMinutes  Int              @default(60)
+  nextRunAt       DateTime?        @db.Timestamptz(3)
+  lastRunAt       DateTime?        @db.Timestamptz(3)
+  lastTaskId      String?          @db.Uuid
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, name])
+  @@index([enabled, nextRunAt])
+  @@map("automations")
+}
