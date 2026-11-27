@@ -42,29 +42,8 @@ enum ApprovalStatus {
   CONSUMED
 }
 
-model User {
-  id          String   @id @default(uuid()) @db.Uuid
-  displayName String
-  timezone    String   @default("Asia/Karachi")
-  createdAt   DateTime @default(now()) @db.Timestamptz(3)
-
-  runs                AgentRun[]
-  approvals           Approval[]
-  tasks               Task[]
-  conversations       Conversation[]
-  memories            Memory[]
-  integrationAccounts IntegrationAccount[]
-  importanceRules     ImportanceRule[]
-  notifications       Notification[]
-  settings            Setting[]
-  automations         Automation[]
-
-  @@map("users")
-}
-
 model AgentRun {
   id               String    @id @default(uuid()) @db.Uuid
-  userId           String    @db.Uuid
   correlationId    String
   origin           String
   profile          String
@@ -87,7 +66,6 @@ model AgentRun {
   finishedAt       DateTime? @db.Timestamptz(3)
   updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
 
-  user         User          @relation(fields: [userId], references: [id])
   parent       AgentRun?     @relation("RunTree", fields: [parentRunId], references: [id])
   children     AgentRun[]    @relation("RunTree")
   toolCalls    ToolCall[]
@@ -97,7 +75,7 @@ model AgentRun {
   task         Task?
   usage        ModelUsage[]
 
-  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
   @@index([status])
   @@index([correlationId])
   @@map("agent_runs")
@@ -131,7 +109,6 @@ model ToolCall {
 
 model Approval {
   id             String         @id @default(uuid()) @db.Uuid
-  userId         String         @db.Uuid
   runId          String         @db.Uuid
   toolCallId     String?        @db.Uuid
   /// The LLM provider's tool_call id inside the run's message log.
@@ -150,10 +127,11 @@ model Approval {
   preview        Json?
   expiresAt      DateTime       @db.Timestamptz(3)
   decidedAt      DateTime?      @db.Timestamptz(3)
-  decidedVia     String? // telegram | dashboard
+  decidedVia     String? // whatsapp | api
+  /// When the owner was shown this request (a bare yes only ever answers a request already shown).
+  promptedAt     DateTime?      @db.Timestamptz(3)
   createdAt      DateTime       @default(now()) @db.Timestamptz(3)
 
-  user     User      @relation(fields: [userId], references: [id])
   run      AgentRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
   toolCall ToolCall? @relation(fields: [toolCallId], references: [id])
 
@@ -198,7 +176,6 @@ enum TaskStatus {
 /// Postgres is authoritative; BullMQ jobs are only a delivery mechanism (see OutboxEvent).
 model Task {
   id                String     @id @default(uuid()) @db.Uuid
-  userId            String     @db.Uuid
   type              String
   status            TaskStatus @default(CREATED)
   /// Higher runs sooner.
@@ -221,7 +198,6 @@ model Task {
   finishedAt        DateTime?  @db.Timestamptz(3)
   updatedAt         DateTime   @updatedAt @db.Timestamptz(3)
 
-  user       User             @relation(fields: [userId], references: [id])
   run        AgentRun?        @relation(fields: [runId], references: [id])
   attempts   TaskAttempt[]
   events     TaskEvent[]
@@ -342,7 +318,6 @@ enum MessageRole {
 /// User-visible conversation (final turns only; tool-level detail lives in RunMessage).
 model Conversation {
   id                String   @id @default(uuid()) @db.Uuid
-  userId            String   @db.Uuid
   title             String?
   /// Rolling summary of messages with seq <= summarizedUpToSeq.
   summary           String?
@@ -350,11 +325,10 @@ model Conversation {
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @db.Timestamptz(3)
 
-  user     User       @relation(fields: [userId], references: [id])
   messages Message[]
   runs     AgentRun[]
 
-  @@index([userId, updatedAt(sort: Desc)])
+  @@index([updatedAt(sort: Desc)])
   @@map("conversations")
 }
 
@@ -399,7 +373,6 @@ enum MemorySource {
 
 model Memory {
   id             String                 @id @default(uuid()) @db.Uuid
-  userId         String                 @db.Uuid
   kind           MemoryKind
   /// Optional stable handle, e.g. "supervisor" or "email.signature".
   key            String?
@@ -417,10 +390,8 @@ model Memory {
   /// pgvector; dimension-agnostic column (see docs). Written/queried via raw SQL only.
   embedding      Unsupported("vector")?
 
-  user User @relation(fields: [userId], references: [id])
-
-  @@unique([userId, key])
-  @@index([userId, status, kind])
+  @@unique([key])
+  @@index([status, kind])
   @@map("memories")
 }
 
@@ -441,7 +412,6 @@ enum AccountStatus {
 
 model IntegrationAccount {
   id            String              @id @default(uuid()) @db.Uuid
-  userId        String              @db.Uuid
   provider      IntegrationProvider
   /// What the user sees and what agents pass as `account` (an email address or e.g. "nust-lms").
   label         String
@@ -459,7 +429,6 @@ model IntegrationAccount {
   lastSuccessAt DateTime?           @db.Timestamptz(3)
   updatedAt     DateTime            @updatedAt @db.Timestamptz(3)
 
-  user        User                  @relation(fields: [userId], references: [id])
   credentials EncryptedCredential[]
   syncStates  SyncState[]
   emails      EmailRecord[]
@@ -467,8 +436,8 @@ model IntegrationAccount {
   records     AcademicRecord[]
   eventRefs   CalendarEventRef[]
 
-  @@unique([userId, provider, externalId])
-  @@unique([userId, label])
+  @@unique([provider, externalId])
+  @@unique([label])
   @@map("integration_accounts")
 }
 
@@ -494,7 +463,6 @@ model EncryptedCredential {
 /// One-time OAuth `state` + PKCE verifier. Consumed on callback; expires quickly.
 model OAuthState {
   state          String              @id
-  userId         String              @db.Uuid
   provider       IntegrationProvider
   /// PKCE verifier sealed with AES-GCM, as base64 "iv.tag.ciphertext".
   sealedVerifier String
@@ -569,7 +537,6 @@ enum RuleKind {
 
 model ImportanceRule {
   id        String        @id @default(uuid()) @db.Uuid
-  userId    String        @db.Uuid
   kind      RuleKind
   pattern   String
   category  EmailCategory
@@ -578,9 +545,7 @@ model ImportanceRule {
   note      String?
   createdAt DateTime      @default(now()) @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id])
-
-  @@unique([userId, kind, pattern])
+  @@unique([kind, pattern])
   @@map("importance_rules")
 }
 
@@ -680,7 +645,6 @@ enum NotificationStatus {
 /// Channel-agnostic outbox of things the user should know. Channels (WhatsApp, planned) consume it.
 model Notification {
   id          String             @id @default(uuid()) @db.Uuid
-  userId      String             @db.Uuid
   kind        String
   /// Stable id of the underlying fact (e.g. "email:<gmailId>"): one notification per fact, ever.
   dedupeKey   String             @unique
@@ -697,21 +661,15 @@ model Notification {
   readAt      DateTime?          @db.Timestamptz(3)
   createdAt   DateTime           @default(now()) @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id])
-
   @@index([status, availableAt])
-  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
   @@map("notifications")
 }
 
 model Setting {
-  userId String @db.Uuid
-  key    String
-  value  Json
+  key   String @id
+  value Json
 
-  user User @relation(fields: [userId], references: [id])
-
-  @@id([userId, key])
   @@map("settings")
 }
 
@@ -734,7 +692,6 @@ enum AutomationOrigin {
 /// A recurring workflow. `kind` is an allowlisted workflow name, never code.
 model Automation {
   id              String           @id @default(uuid()) @db.Uuid
-  userId          String           @db.Uuid
   name            String
   kind            String
   enabled         Boolean          @default(false)
@@ -754,9 +711,139 @@ model Automation {
   createdAt       DateTime         @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id])
-
-  @@unique([userId, name])
+  @@unique([name])
   @@index([enabled, nextRunAt])
   @@map("automations")
+}
+
+enum InboxStatus {
+  /// Stored for dedupe; media still being processed.
+  RECEIVED
+  /// Text ready; waiting for the sender to finish (consecutive messages are merged into one request).
+  BUFFERED
+  /// Claimed by the batcher; becomes HANDLED once a run or approval decision exists.
+  DISPATCHED
+  HANDLED
+  FAILED
+}
+
+/// Every message accepted from the owner, keyed by provider id: dedupe, replay protection and the
+/// durable buffer that turns several quick messages into one request. Pruned after a few days.
+model ChannelMessage {
+  channel      String
+  externalId   String
+  chatId       String
+  status       InboxStatus @default(RECEIVED)
+  /// text, voice, image, document, audio
+  kind         String      @default("text")
+  /// Message text, voice transcript, or description of an attachment.
+  text         String?
+  viaVoice     Boolean     @default(false)
+  quotedId     String?
+  quotedText   String?
+  attachmentId String?     @db.Uuid
+  runId        String?     @db.Uuid
+  error        String?
+  /// When the sender wrote it (provider clock).
+  sentAt       DateTime    @db.Timestamptz(3)
+  receivedAt   DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@id([channel, externalId])
+  @@index([status, receivedAt])
+  @@map("channel_messages")
+}
+
+enum OutboundStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+}
+
+/// Durable outgoing queue: nothing is sent inline. Survives restarts and reconnects; paced by the sender.
+model ChannelOutbound {
+  id                String         @id @default(uuid()) @db.Uuid
+  channel           String         @default("whatsapp")
+  /// One row per fact: re-enqueueing the same key is a no-op.
+  dedupeKey         String         @unique
+  /// reply | approval | notification | followup | report | alert
+  kind              String
+  refType           String?
+  refId             String?
+  text              String?
+  attachmentId      String?        @db.Uuid
+  asVoice           Boolean        @default(false)
+  replyToId         String?
+  status            OutboundStatus @default(PENDING)
+  attempts          Int            @default(0)
+  availableAt       DateTime       @default(now()) @db.Timestamptz(3)
+  lastError         String?
+  providerMessageId String?
+  sentAt            DateTime?      @db.Timestamptz(3)
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
+
+  @@index([status, availableAt])
+  @@index([providerMessageId])
+  @@map("channel_outbound")
+}
+
+/// A file received from the owner or produced by Alfred (reports, exports). Bytes live in Postgres:
+/// single user, small volume, one place to back up.
+model Attachment {
+  id         String   @id @default(uuid()) @db.Uuid
+  /// IN | OUT
+  direction  String
+  filename   String
+  mimeType   String
+  sizeBytes  Int
+  sha256     String
+  data       Bytes
+  /// Extracted text (pdf/text), a vision description, or a transcript. UNTRUSTED for IN attachments.
+  text       String?
+  textSource String?
+  caption    String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([createdAt(sort: Desc)])
+  @@map("attachments")
+}
+
+enum ResponsibilityStatus {
+  OPEN
+  DONE
+  DROPPED
+}
+
+/// Something the owner (or Alfred) must remember to get done. Follow-ups are scheduled by code, not by the model.
+model Responsibility {
+  id             String               @id @default(uuid()) @db.Uuid
+  title          String
+  details        String?
+  status         ResponsibilityStatus @default(OPEN)
+  dueAt          DateTime?            @db.Timestamptz(3)
+  /// When Alfred should next bring it up. Null = not scheduled.
+  nextFollowUpAt DateTime?            @db.Timestamptz(3)
+  /// standard (day before, two hours before, at the time) | at_due (only at the time) | none. Overdue items are always followed up.
+  followUpMode   String               @default("standard")
+  followUpCount  Int                  @default(0)
+  lastFollowUpAt DateTime?            @db.Timestamptz(3)
+  source         String               @default("USER_STATED")
+  completedAt    DateTime?            @db.Timestamptz(3)
+  createdAt      DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @db.Timestamptz(3)
+
+  @@index([status, nextFollowUpAt])
+  @@map("responsibilities")
+}
+
+/// Messaging session material (e.g. WhatsApp linked-device keys). `value` is AES-256-GCM sealed
+/// (`iv.tag.ciphertext.keyVersion`, AAD = `<channel>:<key>`); plaintext never touches the database.
+model ChannelSession {
+  channel   String
+  key       String
+  value     String
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@id([channel, key])
+  @@map("channel_sessions")
 }

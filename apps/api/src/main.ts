@@ -11,7 +11,7 @@ import {
   mcpClientEnv,
   parseEnv,
 } from '@alfred/config';
-import { createPrisma, ensureOwnerUser } from '@alfred/database';
+import { createPrisma } from '@alfred/database';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService, OpenAiCompatibleEmbeddings } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
@@ -26,7 +26,6 @@ async function bootstrap() {
   const log = createLogger({ service: 'api', level: env.LOG_LEVEL });
 
   const prisma = createPrisma(env.DATABASE_URL);
-  const owner = await ensureOwnerUser(prisma, { timezone: env.USER_TIMEZONE });
   const redis = new Redis(env.REDIS_URL, {
     lazyConnect: true,
     maxRetriesPerRequest: 1,
@@ -49,7 +48,6 @@ async function bootstrap() {
     : undefined;
   const services = {
     prisma,
-    ownerId: owner.id,
     tasks,
     runs: new RunService(prisma, tasks),
     approvals: new ApprovalService(prisma, tasks, {

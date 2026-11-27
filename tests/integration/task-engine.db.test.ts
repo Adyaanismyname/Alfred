@@ -34,16 +34,15 @@ describe('state machine (pure)', () => {
 
 dbDescribe('task engine (real Postgres)', () => {
   const prisma: PrismaClient = testPrisma();
-  let userId = '';
   let tasks: TaskService;
   beforeEach(async () => {
-    userId = (await resetDb(prisma)).id;
+    await resetDb(prisma);
     tasks = new TaskService(prisma);
   });
   afterAll(() => prisma.$disconnect());
 
   const mk = (over: Partial<Parameters<TaskService['create']>[0]> = {}) =>
-    tasks.create({ userId, type: 't', payload: {}, correlationId: 'c', ...over });
+    tasks.create({ type: 't', payload: {}, correlationId: 'c', ...over });
   const status = async (id: string) =>
     (await prisma.task.findUniqueOrThrow({ where: { id } })).status;
   const runner = (handlers: Record<string, TaskHandler>, workerId = 'w1', extra = {}) =>

@@ -3,10 +3,11 @@
 A self-hosted, single-user, autonomous personal agent. Event-driven, durable, and deliberately
 boring in its infrastructure: one VPS, Docker Compose, PostgreSQL, Redis, nginx.
 
-> **Status: Milestone 2 of 8 done** (durable execution, approvals, memory). Read
-> [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for exactly what works, what is
-> verified, and what is not built yet. Telegram, the dashboard, Gmail/Calendar/LMS and the
-> Claude coding subsystem are **not implemented yet**; you can already drive Alfred through the HTTP API.
+> **Status:** durable execution, approvals, memory, the reliability layer, and a WhatsApp-first assistant layer
+> (voice, documents, reminders, briefings) are built. Gmail/Calendar/LMS and the coding subsystem are **not**.
+> There is no web dashboard and there will not be one: WhatsApp is the interface, SSH plus a private API is
+> administration. Read [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for exactly what works, what is
+> verified, and what is not. **WhatsApp is unofficial and off by default: read [docs/WHATSAPP.md](docs/WHATSAPP.md) first.**
 
 ## What works today
 
@@ -24,6 +25,10 @@ boring in its infrastructure: one VPS, Docker Compose, PostgreSQL, Redis, nginx.
 - NestJS API: runs (202 + poll), tasks, approvals, reconcile, memories, conversations; health/readiness,
   owner-token auth, rate limiting, OpenAPI.
 - PostgreSQL (pgvector) schema + migrations, Redis; Dokploy-ready Compose (optional nginx for plain VPS).
+- Single-user by construction: no user table, no tenants, no registration, no billing.
+- WhatsApp channel (opt-in, via WAHA/GOWS or Baileys): owner-only, natural language, voice notes, images, PDFs,
+  reports out, quoted messages, merged bursts, plain-language approvals, proactive notifications, briefings,
+  responsibilities with automatic follow-up, durable paced delivery. See [docs/WHATSAPP.md](docs/WHATSAPP.md).
 
 ## Requirements
 
@@ -82,14 +87,13 @@ the list of logins involved, and what is unverified: [docs/DEPLOYMENT.md](docs/D
 ## Layout
 
 ```
-apps/        api (NestJS) · mcp-server · agent-worker (queue consumer + `pnpm demo`)
+apps/        api (private maintenance) · mcp-server · agent-worker (queue consumer, scheduler) · whatsapp-gateway
 packages/    contracts · config · observability · permissions · llm-provider · agent-core · mcp-client
-             database · memory · task-engine
+             database · memory · task-engine · whatsapp · scheduler · toolkit · integrations · evals
 infrastructure/  docker/ (Dockerfile) · nginx/ · deployment/ (scripts)
 tests/       integration/ (real Postgres, Redis, MCP server) · e2e/ (fake Groq for container tests)
-docs/        ARCHITECTURE · SECURITY · DEPLOYMENT · IMPLEMENTATION_STATUS
+docs/        ARCHITECTURE · SECURITY · DEPLOYMENT · WHATSAPP · RELIABILITY · IMPLEMENTATION_STATUS
 ```
 
-Planned apps (`dashboard`, `telegram-bot`, `coding-worker`, `browser-worker`) and packages
-(`integrations`) are created in the milestone that implements them,
+Planned apps (`coding-worker`, `browser-worker`) are created in the milestone that implements them,
 not as empty placeholders.

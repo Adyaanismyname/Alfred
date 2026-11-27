@@ -24,7 +24,7 @@ function harness(steps: ScriptStep[], limits: Partial<AgentLimits> = {}) {
       {
         runId: 'r',
         correlationId: 'c',
-        principal: { userId: 'owner', origin: 'dashboard', permissions: [] },
+        principal: { origin: 'api', permissions: [] },
         profile: 'fast',
         userMessage: 'go',
         ...extra,

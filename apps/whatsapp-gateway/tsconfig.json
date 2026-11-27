@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "outDir": "dist", "rootDir": "src" },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"],
+  "references": [
+    { "path": "../../packages/config" },
+    { "path": "../../packages/database" },
+    { "path": "../../packages/integrations" },
+    { "path": "../../packages/observability" },
+    { "path": "../../packages/task-engine" },
+    { "path": "../../packages/whatsapp" }
+  ]
+}

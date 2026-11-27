@@ -36,12 +36,13 @@ approval payloads; they are shown in full.
 
 ## What leaves the machine
 
-| Recipient       | Data                                                                                                                                | When              |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| Groq            | system prompt, conversation context (history/summaries), tool schemas, tool results the loop feeds back (size-capped), user message | every LLM call    |
-| Telegram (M3)   | notifications and approval prompts you receive                                                                                      | when sent         |
-| Anthropic (M5)  | the coding task prompt, repository contents Claude reads                                                                            | coding tasks only |
-| Google/LMS (M4) | OAuth/auth requests only                                                                                                            | integration sync  |
+| Recipient            | Data                                                                                                                                | When              |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| Groq                 | system prompt, conversation context (history/summaries), tool schemas, tool results the loop feeds back (size-capped), user message | every LLM call    |
+| WhatsApp             | your messages, voice notes, images, documents and Alfred's replies, through WAHA or Baileys (unofficial; see WHATSAPP.md)           | always            |
+| Groq (voice, images) | voice notes (audio) for transcription, images for description, text to speak; only when you send them / enable voice replies        | when used         |
+| Anthropic (M5)       | the coding task prompt, repository contents Claude reads                                                                            | coding tasks only |
+| Google/LMS (M4)      | OAuth/auth requests only                                                                                                            | integration sync  |
 
 Nothing is sent to a second LLM provider unless you configure one. No provider is ever chosen as a
 silent fallback. Tool results containing email bodies etc. are only included in LLM context when

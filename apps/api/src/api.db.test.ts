@@ -30,7 +30,6 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
   const prisma: PrismaClient = testPrisma();
   let app: INestApplication;
   let base = '';
-  let ownerId = '';
   let runner: TaskRunner;
   let llm: ScriptedProvider;
   const sent: unknown[] = [];
@@ -47,11 +46,10 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
   };
 
   beforeAll(async () => {
-    ownerId = (await resetDb(prisma)).id;
+    await resetDb(prisma);
     const tasks = new TaskService(prisma);
     const services = {
       prisma,
-      ownerId,
       tasks,
       runs: new RunService(prisma, tasks),
       approvals: new ApprovalService(prisma, tasks, { secret: SECRET }),
@@ -251,7 +249,6 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
 
     const proposal = await prisma.memory.create({
       data: {
-        userId: ownerId,
         kind: 'FACT',
         content: 'maybe likes chess',
         status: 'PROPOSED',
@@ -274,25 +271,15 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
     expect((await api('DELETE', `/v1/memories/${proposal.id}`)).status).toBe(404);
   });
 
-  it("single-owner isolation: another user's data is invisible, not merely forbidden", async () => {
-    const other = await prisma.user.create({ data: { displayName: 'Someone else' } });
-    const run = await prisma.agentRun.create({
-      data: { userId: other.id, correlationId: 'c', origin: 'system', profile: 'fast' },
-    });
-    const conv = await prisma.conversation.create({ data: { userId: other.id } });
-    const mem = await prisma.memory.create({
-      data: {
-        userId: other.id,
-        kind: 'FACT',
-        content: 'secret',
-        source: 'USER_STATED',
-        status: 'CONFIRMED',
-      },
-    });
-    expect((await api('GET', `/v1/runs/${run.id}`)).status).toBe(404);
-    expect((await api('GET', `/v1/conversations/${conv.id}/messages`)).status).toBe(404);
-    expect((await api('DELETE', `/v1/memories/${mem.id}`)).status).toBe(404);
-    expect(JSON.stringify(await json(await api('GET', '/v1/memories')))).not.toContain('secret');
+  it('is single-user by construction: no user, tenant or account-scoping columns exist', async () => {
+    const cols = await prisma.$queryRaw<Array<{ t: string; c: string }>>`
+      SELECT table_name AS t, column_name AS c FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name IN ('userId', 'tenantId', 'organizationId', 'ownerId')`;
+    expect(cols).toEqual([]);
+    const tables = await prisma.$queryRaw<Array<{ tablename: string }>>`
+      SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+        AND tablename IN ('users', 'tenants', 'organizations', 'subscriptions', 'customers')`;
+    expect(tables).toEqual([]);
   });
 
   it('conversation history is readable', async () => {

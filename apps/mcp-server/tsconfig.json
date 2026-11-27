@@ -10,6 +10,7 @@
     { "path": "../../packages/memory" },
     { "path": "../../packages/observability" },
     { "path": "../../packages/permissions" },
+    { "path": "../../packages/scheduler" },
     { "path": "../../packages/toolkit" }
   ]
 }

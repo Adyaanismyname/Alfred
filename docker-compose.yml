@@ -190,12 +190,97 @@ services:
     stop_grace_period: 60s # let in-flight tasks finish; anything cut off is recovered by the reaper
     deploy: { resources: { limits: { memory: 768m, cpus: '1.5' } } }
 
+  # ---- WhatsApp (OFF by default; read docs/WHATSAPP.md first) -------------------------------------------
+  # Enable with COMPOSE_PROFILES=whatsapp,waha in .env (or the Dokploy Environment tab), plus the WHATSAPP_* variables.
+  # The gateway is Alfred's only WhatsApp-aware process. It talks to the database, to WAHA over a private network,
+  # and to Groq (speech/vision). It never sees the LLM, MCP or Redis.
+  whatsapp-gateway:
+    <<: *hardened
+    profiles: ['whatsapp']
+    build: { <<: *build, target: runtime, args: { APP: whatsapp-gateway } }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET}
+      APPROVAL_TTL_HOURS: ${APPROVAL_TTL_HOURS:-}
+      APPROVAL_GRANT_TTL_MINUTES: ${APPROVAL_GRANT_TTL_MINUTES:-}
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-none}
+      WHATSAPP_ACCEPT_UNOFFICIAL_RISK: ${WHATSAPP_ACCEPT_UNOFFICIAL_RISK:-}
+      WHATSAPP_OWNER: ${WHATSAPP_OWNER:-}
+      WHATSAPP_SELF_CHAT: ${WHATSAPP_SELF_CHAT:-false}
+      WHATSAPP_DISCOVERY: ${WHATSAPP_DISCOVERY:-false}
+      WHATSAPP_QUIET_MS: ${WHATSAPP_QUIET_MS:-}
+      WHATSAPP_MAX_MESSAGE_AGE_MINUTES: ${WHATSAPP_MAX_MESSAGE_AGE_MINUTES:-}
+      WHATSAPP_VOICE_REPLIES: ${WHATSAPP_VOICE_REPLIES:-off}
+      WHATSAPP_ALLOW_VOICE_APPROVAL: ${WHATSAPP_ALLOW_VOICE_APPROVAL:-false}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      WAHA_URL: http://waha:3000
+      WAHA_API_KEY: ${WAHA_API_KEY:-}
+      WAHA_SESSION: ${WAHA_SESSION:-default}
+      WHATSAPP_HOOK_HMAC_KEY: ${WHATSAPP_HOOK_HMAC_KEY:-}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_STT_MODEL: ${GROQ_STT_MODEL:-}
+      GROQ_STT_LANGUAGE: ${GROQ_STT_LANGUAGE:-}
+      GROQ_TTS_MODEL: ${GROQ_TTS_MODEL:-}
+      GROQ_TTS_VOICE: ${GROQ_TTS_VOICE:-}
+      GROQ_VISION_MODEL: ${GROQ_VISION_MODEL:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3300/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    # `data` for Postgres, `wa` for WAHA, `egress` for Groq and the optional alert webhook.
+    networks: [data, wa, egress]
+    deploy: { resources: { limits: { memory: 384m, cpus: '1.0' } } }
+
+  # WAHA with the GOWS engine (a Go WhatsApp client; no browser). It owns the WhatsApp connection and its
+  # session, which lives in the `wahasessions` volume: back that volume up, and treat it like a password.
+  # The dashboard and Swagger are off. For the QR code use `pnpm whatsapp:link` or an SSH tunnel to 127.0.0.1:3301.
+  waha:
+    profiles: ['waha']
+    image: devlikeapro/waha:gows
+    restart: unless-stopped
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: GOWS
+      WAHA_API_KEY: ${WAHA_API_KEY:-}
+      WAHA_DASHBOARD_ENABLED: 'false'
+      WHATSAPP_SWAGGER_ENABLED: 'false'
+      WHATSAPP_START_SESSION: ${WAHA_SESSION:-default}
+      WHATSAPP_HOOK_URL: http://whatsapp-gateway:3300/webhook/waha
+      WHATSAPP_HOOK_EVENTS: ${WAHA_HOOK_EVENTS:-message,session.status}
+      WHATSAPP_HOOK_HMAC_KEY: ${WHATSAPP_HOOK_HMAC_KEY:-}
+      WHATSAPP_HOOK_RETRIES_POLICY: exponential
+      WHATSAPP_HOOK_RETRIES_ATTEMPTS: '6'
+      WHATSAPP_FILES_LIFETIME: '900'
+    volumes: [wahasessions:/app/.sessions]
+    # Loopback only: reach it with `ssh -L 3301:127.0.0.1:3301 you@vps`. Never published on a public interface.
+    ports: ['127.0.0.1:3301:3000']
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    logging: { driver: json-file, options: { max-size: '10m', max-file: '5' } }
+    networks: [wa, egress]
+    deploy: { resources: { limits: { memory: 768m, cpus: '1.5' } } }
+
 networks:
   # internal: containers here cannot reach the internet or the host network.
   data: { internal: true }
   # Outbound internet for the worker only (LLM provider).
   egress: {}
+  # WhatsApp gateway <-> WAHA only. Internal: nothing here is reachable from outside.
+  wa: { internal: true }
 
 volumes:
   pgdata:
   redisdata:
+  wahasessions:

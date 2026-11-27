@@ -22,6 +22,7 @@
     "@alfred/memory": "workspace:*",
     "@alfred/observability": "workspace:*",
     "@alfred/permissions": "workspace:*",
+    "@alfred/scheduler": "workspace:*",
     "@alfred/toolkit": "workspace:*",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",

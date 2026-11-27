@@ -3,7 +3,6 @@ import { PrismaClient } from './generated/client.js';
 
 export * from './generated/client.js';
 export * from './nonce-store.js';
-export * from './owner.js';
 
 export function createPrisma(databaseUrl: string): PrismaClient {
   return new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });

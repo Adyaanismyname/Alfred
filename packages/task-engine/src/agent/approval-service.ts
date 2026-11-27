@@ -48,7 +48,7 @@ export class ApprovalService {
   }
 
   /** Idempotent per (run, tool call): a re-run of the handler does not duplicate requests. */
-  async createPending(userId: string, runId: string, pending: PendingApproval[]) {
+  async createPending(runId: string, pending: PendingApproval[]) {
     const expiresAt = new Date(Date.now() + (this.o.approvalTtlMs ?? 24 * 3600_000));
     const policyFor = (tool: string) => this.registry.require(tool);
     const out = [];
@@ -58,7 +58,6 @@ export class ApprovalService {
         await this.prisma.approval.upsert({
           where: { runId_providerCallId: { runId, providerCallId: p.toolCallId } },
           create: {
-            userId,
             runId,
             providerCallId: p.toolCallId,
             tool: p.tool,
@@ -76,9 +75,9 @@ export class ApprovalService {
 
   /**
    * Approve or reject. Exactly one decision per approval (the PENDING -> X update is atomic), so
-   * a replayed Telegram callback or a double click fails with ApprovalAlreadyDecidedError.
+   * a replayed WhatsApp reply or a double click fails with ApprovalAlreadyDecidedError.
    */
-  async decide(approvalId: string, decision: 'approve' | 'reject', via: 'telegram' | 'dashboard') {
+  async decide(approvalId: string, decision: 'approve' | 'reject', via: 'whatsapp' | 'api') {
     const result = await this.prisma.$transaction(async (tx) => {
       const a = await tx.approval.findUnique({ where: { id: approvalId } });
       if (!a) throw new ApprovalNotFoundError();

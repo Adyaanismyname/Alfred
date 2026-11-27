@@ -10,6 +10,7 @@ import {
 } from '@alfred/permissions';
 import type { Logger } from '@alfred/observability';
 import { registerTools, type DemoOutbox } from './tools/index.js';
+import type { AssistantToolDeps } from './tools/assistant.js';
 import type { MemoryToolDeps } from './tools/memory.js';
 
 export interface McpHttpServerOptions {
@@ -22,6 +23,8 @@ export interface McpHttpServerOptions {
   nonces?: NonceStore;
   /** Enables memory_* tools. Omit when no database is attached. */
   memory?: MemoryToolDeps;
+  /** Enables responsibility, briefing and file tools. Needs the database. */
+  assistant?: AssistantToolDeps;
 }
 
 function bearerOk(header: string | undefined, token: string): boolean {
@@ -46,7 +49,12 @@ export function createMcpHttpServer(o: McpHttpServerOptions): {
   // Stateless: a fresh McpServer per request; no session state to lose on restart.
   const handler = createMcpHandler(() => {
     const s = new McpServer({ name: 'alfred-mcp', version: '0.1.0' });
-    registerTools(s, deps, { defaultTimezone: o.defaultTimezone, outbox, memory: o.memory });
+    registerTools(s, deps, {
+      defaultTimezone: o.defaultTimezone,
+      outbox,
+      memory: o.memory,
+      assistant: o.assistant,
+    });
     return s;
   });
   const node = toNodeHandler(handler);

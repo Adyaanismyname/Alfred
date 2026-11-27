@@ -5,7 +5,6 @@ import { canTransition, InvalidTransitionError, TERMINAL_FAILURE } from './state
 export type Tx = Prisma.TransactionClient;
 
 export interface NewTask {
-  userId: string;
   type: string;
   payload: Prisma.InputJsonValue;
   correlationId: string;
@@ -43,7 +42,6 @@ export class TaskService {
 
     const task = await tx.task.create({
       data: {
-        userId: t.userId,
         type: t.type,
         payload: t.payload,
         correlationId: t.correlationId,

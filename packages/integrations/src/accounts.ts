@@ -66,7 +66,6 @@ export class AccountService {
   ) {}
 
   async upsert(a: {
-    userId: string;
     provider: IntegrationProvider;
     label: string;
     externalId: string;
@@ -75,8 +74,7 @@ export class AccountService {
   }): Promise<IntegrationAccount> {
     return this.prisma.integrationAccount.upsert({
       where: {
-        userId_provider_externalId: {
-          userId: a.userId,
+        provider_externalId: {
           provider: a.provider,
           externalId: a.externalId,
         },
@@ -133,10 +131,10 @@ export class AccountService {
     };
   }
 
-  async list(userId: string): Promise<AccountView[]> {
+  async list(): Promise<AccountView[]> {
     return (
       await this.prisma.integrationAccount.findMany({
-        where: { userId, status: { not: 'DISCONNECTED' } },
+        where: { status: { not: 'DISCONNECTED' } },
         orderBy: { connectedAt: 'asc' },
       })
     ).map(view);
@@ -147,13 +145,12 @@ export class AccountService {
    * Anything not CONNECTED is refused with a specific reason instead of failing later with an opaque API error.
    */
   async resolve(
-    userId: string,
     provider: IntegrationProvider | IntegrationProvider[],
     labelOrId?: string,
   ): Promise<IntegrationAccount> {
     const providers = Array.isArray(provider) ? provider : [provider];
     const all = await this.prisma.integrationAccount.findMany({
-      where: { userId, provider: { in: providers }, status: { not: 'DISCONNECTED' } },
+      where: { provider: { in: providers }, status: { not: 'DISCONNECTED' } },
     });
     const matches = labelOrId
       ? all.filter((a) => a.label === labelOrId || a.id === labelOrId)
@@ -188,7 +185,6 @@ export class AccountService {
       data: { status: 'NEEDS_REAUTH', authError: reason.slice(0, 300), authErrorAt: new Date() },
     });
     await this.notifications?.notify({
-      userId: a.userId,
       kind: 'integration.auth_expired',
       dedupeKey: `auth:${a.id}:${a.authErrorAt!.toISOString()}`,
       title: `Reconnect ${a.label}`,

@@ -1,21 +1,52 @@
 # Implementation status
 
-_Last updated: end of Milestone 2 (2026-11-27). Update this file at the end of every milestone._
+_Last updated: single-user + WhatsApp-first work (2026-11-27). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
 ## Milestones
 
-| #   | Milestone                                                    | State                            |
-| --- | ------------------------------------------------------------ | -------------------------------- |
-| 1   | Infrastructure and agent foundation                          | **Done**                         |
-| 2   | Persistence and background execution                         | **Done**, gaps listed below      |
-| 3   | **WhatsApp** channel (replaces Telegram) + initial dashboard | ⬜ after 4 and 6                 |
-| 4   | Gmail, Calendar, LMS integrations                            | 🚧 **in progress** (see below)   |
-| 5   | Claude coding subsystem + sandboxing                         | ⬜                               |
-| 6   | Autonomous workflows / scheduling                            | 🚧 **in progress** (schema only) |
-| 7   | Dashboard completion                                         | ⬜                               |
-| 8   | Hardening, recovery testing, final verification              | ⬜                               |
+| #   | Milestone                                               | State                                                       |
+| --- | ------------------------------------------------------- | ----------------------------------------------------------- |
+| 1   | Infrastructure and agent foundation                     | **Done**                                                    |
+| 2   | Persistence and background execution                    | **Done**, gaps listed below                                 |
+| 3   | **WhatsApp** as the only interface (no dashboard, ever) | 🟡 **built, never run on real WhatsApp**                    |
+| 4   | Gmail, Calendar, LMS integrations                       | 🚧 foundations only (see below)                             |
+| 5   | Claude coding subsystem + sandboxing                    | ⬜                                                          |
+| 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4 |
+| 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
+| 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
+
+## Single-user + WhatsApp-first assistant (this change; details in [WHATSAPP.md](./WHATSAPP.md))
+
+**Single user by construction.** The `users` table and every `userId` column are gone (migration
+`20261129100000_single_user_whatsapp`; it drops columns, so back up before deploying over a database with data). No
+registration, roles, tenants or billing ever existed beyond that. A DB test fails if a user/tenant table or column returns.
+Approval origin `dashboard` is now `api`. The planned web dashboard is cancelled.
+
+**Built and tested (66 new tests; 334 total, with Postgres and Redis):**
+
+- `packages/whatsapp`: provider-neutral channel. Owner-only `authorize()` (phone/LID canonicalisation, groups, broadcasts,
+  echoes, staleness); durable inbox (dedupe by provider id, media processing, burst merging, crash recovery); durable paced
+  outbox (ordered, idempotent, retried, held while offline, chunked); plain-language approvals (deterministic matcher,
+  shown-before-answerable, several pending, quoted replies, voice approval off by default); run results, approval prompts
+  and notifications delivered by a settler; link-state persistence and out-of-band alerts.
+- Transports: **WAHA/GOWS** (HMAC-SHA512 webhook verification, payload mapping, LID resolution, restricted media download,
+  session keep-alive/restart) tested against a fake HTTP layer; **Baileys** (opt-in, not a dependency) with an
+  AES-256-GCM sealed session store tested with a stand-in library.
+- Media: Groq speech-to-text, text-to-speech, vision; PDF/text extraction (`unpdf` 1.9.1, verified inside the production image).
+- `packages/scheduler`: deterministic follow-up schedule, fixed-template briefings (morning/evening/weekly, DST-correct),
+  responsibilities service, and a scheduler loop in the worker (exactly-once slots, missed slots skipped, idempotent reminders).
+- MCP tools: `responsibility_add/list/update`, `briefing_schedule/list/cancel`, `artifact_create/send`,
+  `attachment_list/read` (declared in the policy manifest, output schemas, UTC + local times).
+- `apps/whatsapp-gateway` + compose profiles `whatsapp` and `waha` (off by default: `WHATSAPP_PROVIDER=none`, risk
+  acknowledgement required); private maintenance endpoints under `/v1/channels/whatsapp`; `pnpm whatsapp:link`.
+
+**Not verified (read WHATSAPP.md §6):** it has **never connected to real WhatsApp, real WAHA, or real Groq audio/vision**.
+Baileys is the least verified part. Several WAHA details come from documentation only (send response shape, LID lookup
+path, typing endpoints, which features are core-edition). Voice replies are WAV files, not push-to-talk notes.
+The chat-style system prompt and the plain-language approval matcher are untested against real conversations.
+Not built: Word/Excel reading, PDF generation, video, groups (by design), a way to answer a reconciliation prompt in chat.
 
 ## Reliability and hallucination mitigation (added; details in [RELIABILITY.md](./RELIABILITY.md))
 
@@ -44,10 +75,9 @@ Run `pnpm eval` with your Groq key; the first results are the real baseline. Exp
 Two contract rules this introduced for Milestone 4's tools: declare an `outputSchema`, and return every instant in UTC
 **and** local time.
 
-## In progress: Milestones 4 and 6 (committed mid-way; nothing here is wired into the running services yet)
+## Milestone 4 foundations (built mid-way; Gmail/Calendar/LMS are not connected)
 
-**Plan change:** the chat channel is now **WhatsApp**, not Telegram, and Milestones 4 and 6 come first.
-`Notification` rows plus a `NotificationChannel` interface exist so WhatsApp becomes one adapter later.
+`Notification` rows are now delivered to WhatsApp through the gateway's `NotificationChannel`.
 
 Built and tested (47 tests, `packages/integrations`):
 
@@ -57,7 +87,7 @@ Built and tested (47 tests, `packages/integrations`):
 - Gmail: message/header/body parsing (HTML stripped, invisible characters removed), deterministic
   classification (user rules, academic domains, promotional, action-required), RFC 5322 draft composition with
   header-injection checks and a **content hash** that will bind an approval to the exact draft that gets sent.
-- Notification service (dedupe key per fact, quiet hours defer instead of drop) and dispatcher (no channel yet).
+- Notification service (dedupe key per fact, quiet hours defer instead of drop) and dispatcher (delivers through the WhatsApp gateway when enabled).
 - Account/credential service (encrypted tokens, `NEEDS_REAUTH` + one notification per failure) and Google OAuth
   with PKCE, single-use `state`, minimum scopes per feature, token refresh and revoke (**written, not yet tested**:
   needs a fake token API; it compiles but has had no tests).
@@ -66,8 +96,8 @@ Built and tested (47 tests, `packages/integrations`):
   Gmail/Calendar/LMS/automation tools (declared in the manifest, so they are invisible until implemented).
 
 **Not built yet:** Gmail/Calendar API clients and services, sync, MCP tools, LMS adapters (Moodle API and the
-Playwright path), the scheduler, workflows (sync jobs, briefings, reminders), automation proposal/confirmation,
-and the API endpoints for connecting accounts. No Google or LMS credentials have been used.
+Playwright path), sync workflows, automation proposal/confirmation, and the connect-an-account flow (Google
+OAuth needs a browser redirect, which a WhatsApp-only design must solve, e.g. a one-off link you open once). No Google or LMS credentials have been used.
 
 ## Milestone 1 (foundation), summary
 
@@ -130,9 +160,10 @@ status.waiting_approval > approval.approved > status.queued > status.running > �
    Do one real run before trusting model/pricing config.
 3. **Embeddings**: only a test embedder was used. No ANN index (column is dimension-agnostic); fine at
    personal scale, add HNSW once you fix a model and dimension.
-4. Unconfirmed → confirmed memory review exists only as API endpoints (UI in M3/M7).
-5. No SSE/WebSocket yet: `GET /v1/tasks/:id/events?after=` is pollable. No notifications are sent when a task
-   needs approval, fails, or needs reconciliation (Telegram, M3). Until then you must poll `/v1/approvals`.
+4. Unconfirmed → confirmed memory review exists only as API endpoints (and the agent can ask you in chat).
+5. No SSE/WebSocket (not needed: there is no dashboard). Approval requests, results and failures are pushed to
+   WhatsApp when it is enabled; with it off you must poll `/v1/approvals`. A run that needs **reconciliation** is
+   announced, but resolving it is still done through the API (`POST /v1/tasks/:id/reconcile`).
 6. `maxDelegationDepth` is defined but unenforced (no delegation tools until M5). Tool selection offers every
    manifest tool (fine at 5 tools).
 7. Per-day / per-month **budget enforcement across runs** is not built; per-run limits are. `ModelUsage` rows
@@ -155,12 +186,10 @@ status.waiting_approval > approval.approved > status.queued > status.running > �
 - The test database is a separate `alfred_test`; the helper refuses any other name because it TRUNCATEs.
 - `agent-worker` is the only application container on a network with internet access.
 
-## Next: Milestone 3 plan
+## Next
 
-1. `telegram-bot` (grammY): owner allowlist by numeric user id; `/start /help /briefing /tasks /approvals
-/status /cancel /memory /costs`; inline approve/reject buttons that call `ApprovalService.decide`
-   (already replay-safe); idempotency key = Telegram update id.
-2. Notification table + delivery with quiet hours; notify on approval needed, completion, failure,
-   `RECONCILIATION_REQUIRED`.
-3. SSE for task events; dashboard (React + Vite + Tailwind): Overview, Agent chat, Task center, Approvals first.
+1. **Run it for real**: enable WAHA with a dedicated number, send "hello", a voice note, a PDF; fix the small
+   provider-specific differences that only real traffic shows. Then `pnpm eval` with your Groq key.
+2. Milestone 4: Gmail, Calendar and LMS (so briefings and "important email" alerts have something to say).
+3. Milestone 5: coding subsystem; 8: hardening (including a kill-9 drill for the gateway and a WhatsApp outage drill).
 4. Daily/monthly budget accounting from `ModelUsage`.

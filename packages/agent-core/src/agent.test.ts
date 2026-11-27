@@ -27,7 +27,7 @@ const schema = {
 const TOOLS: GatewayTool[] = ['system_get_time', 'demo_send_note', 'admin_rotate_credentials'].map(
   (name) => ({ name, inputSchema: schema }),
 );
-const principal = { userId: 'owner', origin: 'dashboard' as const, permissions: [] };
+const principal = { origin: 'api' as const, permissions: [] };
 
 class FakeGateway implements ToolGateway {
   calls: ToolCallRequest[] = [];

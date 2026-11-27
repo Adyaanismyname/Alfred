@@ -86,7 +86,7 @@ function setup(
       {
         runId: 'r',
         correlationId: 'c',
-        principal: { userId: 'u', origin: 'dashboard', permissions: [] },
+        principal: { origin: 'api', permissions: [] },
         profile: opts.profile ?? 'fast',
         userMessage: message,
         systemPrompt: defaultSystemPrompt('Asia/Karachi', NOW),

@@ -197,6 +197,9 @@ importers:
       prettier:
         specifier: 3.10.1
         version: 3.10.1
+      qrcode-terminal:
+        specifier: 0.12.0
+        version: 0.12.0
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -224,6 +227,9 @@ importers:
       '@alfred/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@alfred/integrations':
+        specifier: workspace:*
+        version: link:../../packages/integrations
       '@alfred/llm-provider':
         specifier: workspace:*
         version: link:../../packages/llm-provider
@@ -239,6 +245,9 @@ importers:
       '@alfred/permissions':
         specifier: workspace:*
         version: link:../../packages/permissions
+      '@alfred/scheduler':
+        specifier: workspace:*
+        version: link:../../packages/scheduler
       '@alfred/task-engine':
         specifier: workspace:*
         version: link:../../packages/task-engine
@@ -330,6 +339,9 @@ importers:
       '@alfred/permissions':
         specifier: workspace:*
         version: link:../../packages/permissions
+      '@alfred/scheduler':
+        specifier: workspace:*
+        version: link:../../packages/scheduler
       '@alfred/toolkit':
         specifier: workspace:*
         version: link:../../packages/toolkit
@@ -342,6 +354,27 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  apps/whatsapp-gateway:
+    dependencies:
+      '@alfred/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@alfred/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@alfred/integrations':
+        specifier: workspace:*
+        version: link:../../packages/integrations
+      '@alfred/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
+      '@alfred/task-engine':
+        specifier: workspace:*
+        version: link:../../packages/task-engine
+      '@alfred/whatsapp':
+        specifier: workspace:*
+        version: link:../../packages/whatsapp
 
   packages/agent-core:
     dependencies:
@@ -485,6 +518,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/scheduler:
+    dependencies:
+      '@alfred/database':
+        specifier: workspace:*
+        version: link:../database
+      '@alfred/observability':
+        specifier: workspace:*
+        version: link:../observability
+      '@alfred/toolkit':
+        specifier: workspace:*
+        version: link:../toolkit
+
   packages/task-engine:
     dependencies:
       '@alfred/agent-core':
@@ -516,6 +561,24 @@ importers:
         version: 6.1.0
 
   packages/toolkit: {}
+
+  packages/whatsapp:
+    dependencies:
+      '@alfred/database':
+        specifier: workspace:*
+        version: link:../database
+      '@alfred/integrations':
+        specifier: workspace:*
+        version: link:../integrations
+      '@alfred/observability':
+        specifier: workspace:*
+        version: link:../observability
+      '@alfred/task-engine':
+        specifier: workspace:*
+        version: link:../task-engine
+      unpdf:
+        specifier: 1.9.1
+        version: 1.9.1
 
 packages:
 
@@ -2527,6 +2590,10 @@ packages:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
 
+  qrcode-terminal@0.12.0:
+    resolution: {integrity: sha512-EXtzRZmC+YGmGlDFbXKxQiMZNwCLEO6BANKXG4iCtSIM0yqc/pappSx3RIKr4r0uh5JsBckOXeKrB3Iz7mdQpQ==}
+    hasBin: true
+
   qs@6.17.1:
     resolution: {integrity: sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==}
     engines: {node: '>=0.6'}
@@ -2780,6 +2847,15 @@ packages:
   undici@7.30.2:
     resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
     engines: {node: '>=20.18.1'}
+
+  unpdf@1.9.1:
+    resolution: {integrity: sha512-nO1npM2kNyd4hj1fKzUVU6bvnWjDSxI97eycM/DgzI83dYyW+pNRI9NeMQVEfef8fI3Q06i9lkMeE1HxrQqKoA==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@napi-rs/canvas': ^0.1.69 || ^1.0.0
+    peerDependenciesMeta:
+      '@napi-rs/canvas':
+        optional: true
 
   unpipe@1.0.0:
     resolution: {integrity: sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ==}
@@ -4907,6 +4983,8 @@ snapshots:
     dependencies:
       hookified: 2.2.0
 
+  qrcode-terminal@0.12.0: {}
+
   qs@6.17.1:
     dependencies:
       es-define-property: 1.0.1
@@ -5169,6 +5247,8 @@ snapshots:
   undici-types@8.9.0: {}
 
   undici@7.30.2: {}
+
+  unpdf@1.9.1: {}
 
   unpipe@1.0.0: {}
 

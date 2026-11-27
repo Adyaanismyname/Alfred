@@ -133,14 +133,13 @@ export class GoogleOAuthService {
   ) {}
 
   /** Step 1: create a single-use `state` + PKCE pair and return the consent URL. */
-  async start(userId: string, features: GoogleFeature[]): Promise<{ url: string }> {
+  async start(features: GoogleFeature[]): Promise<{ url: string }> {
     if (features.length === 0) throw new Error('select at least one feature');
     const state = b64url(randomBytes(32));
     const verifier = b64url(randomBytes(48));
     await this.prisma.oAuthState.create({
       data: {
         state,
-        userId,
         provider: 'GOOGLE',
         features,
         sealedVerifier: this.cipher.sealToString(verifier, `oauth:${state}`),
@@ -173,7 +172,6 @@ export class GoogleOAuthService {
       );
 
     const account = await this.accounts.upsert({
-      userId: row.userId,
       provider: 'GOOGLE',
       label: t.identity.email,
       externalId: t.identity.sub,

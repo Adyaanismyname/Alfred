@@ -12,7 +12,7 @@ import {
 } from './index.js';
 
 const SECRET = 'x'.repeat(32);
-const principal = { userId: 'owner', origin: 'dashboard' as const, permissions: [] };
+const principal = { origin: 'api' as const, permissions: [] };
 const action = { tool: 'demo_send_note', account: 'default', args: { recipient: 'a', text: 'hi' } };
 
 describe('canonicalJson', () => {

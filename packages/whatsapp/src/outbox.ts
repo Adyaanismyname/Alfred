@@ -1,0 +1,234 @@
+import type { ChannelOutbound, PrismaClient } from '@alfred/database';
+import type { Logger } from '@alfred/observability';
+import { splitMessage } from './chunk.js';
+import type { GroqMedia } from './media/groq.js';
+import type { WhatsAppTransport } from './types.js';
+
+/** Ids of messages Alfred itself sent, so an echo of them is never mistaken for the owner writing. */
+export class SentIds {
+  private readonly ids = new Set<string>();
+  constructor(private readonly max = 1000) {}
+  add(id: string | undefined) {
+    if (!id) return;
+    this.ids.add(id);
+    if (this.ids.size > this.max) this.ids.delete(this.ids.values().next().value!);
+  }
+  has(id: string) {
+    return this.ids.has(id);
+  }
+}
+
+export interface OutboxOptions {
+  /** Minimum pause between two sends. Bursts are what WhatsApp's abuse systems notice. */
+  minGapMs?: number;
+  jitterMs?: number;
+  perMinute?: number;
+  maxAttempts?: number;
+  chunkChars?: number;
+  /** Show "typing…" for a moment before a text reply. */
+  typing?: boolean;
+  /** Longest text that is also spoken when a voice reply is wanted. */
+  voiceMaxChars?: number;
+}
+
+export interface OutboxDeps {
+  prisma: PrismaClient;
+  transport: WhatsAppTransport;
+  /** Where the owner's chat is. */
+  chatId: () => Promise<string>;
+  sentIds: SentIds;
+  media?: GroqMedia;
+  log?: Logger;
+  /** A message was given up on after repeated failures. */
+  onGiveUp?: (row: ChannelOutbound) => void;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+}
+
+export interface EnqueueOptions {
+  kind: string;
+  refType?: string;
+  refId?: string;
+  replyToId?: string;
+  asVoice?: boolean;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
+
+/**
+ * Durable, ordered, paced delivery. Nothing is sent inline: callers enqueue (idempotently, by key) and this
+ * drains the queue whenever the link is up, so messages survive restarts and reconnects. Delivery is
+ * at-least-once: a crash between the provider accepting a message and us recording it can send it twice.
+ */
+export class Outbox {
+  private timer: NodeJS.Timeout | undefined;
+  private busy = false;
+  private lastSendAt = 0;
+  private readonly now: () => Date;
+  private readonly sleep: (ms: number) => Promise<void>;
+  constructor(
+    private readonly d: OutboxDeps,
+    private readonly o: OutboxOptions = {},
+  ) {
+    this.now = d.now ?? (() => new Date());
+    this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  async enqueueText(key: string, text: string, e: EnqueueOptions): Promise<number> {
+    const parts = splitMessage(text, this.o.chunkChars ?? 3000);
+    if (parts.length === 0) return 0;
+    const base = this.now().getTime();
+    const r = await this.d.prisma.channelOutbound.createMany({
+      data: parts.map((p, i) => ({
+        dedupeKey: parts.length === 1 ? key : `${key}#${i + 1}`,
+        kind: e.kind,
+        refType: e.refType,
+        refId: e.refId,
+        text: p,
+        // only the first chunk quotes the message being answered; only short single messages are spoken
+        replyToId: i === 0 ? e.replyToId : undefined,
+        asVoice: Boolean(e.asVoice) && parts.length === 1,
+        createdAt: new Date(base + i),
+      })),
+      skipDuplicates: true,
+    });
+    return r.count;
+  }
+
+  async enqueueFile(
+    key: string,
+    attachmentId: string,
+    caption: string | undefined,
+    e: EnqueueOptions,
+  ) {
+    const r = await this.d.prisma.channelOutbound.createMany({
+      data: [
+        {
+          dedupeKey: key,
+          kind: e.kind,
+          refType: e.refType,
+          refId: e.refId,
+          attachmentId,
+          text: caption,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    return r.count;
+  }
+
+  /** Send at most one message. */
+  async tick(): Promise<'sent' | 'idle' | 'waiting' | 'blocked' | 'failed'> {
+    if (this.d.transport.link().state !== 'ready') return 'blocked';
+    const now = this.now();
+    // A send that was in flight when the process died: put it back (at-least-once).
+    await this.d.prisma.channelOutbound.updateMany({
+      where: { status: 'SENDING', availableAt: { lt: new Date(now.getTime() - 120_000) } },
+      data: { status: 'PENDING' },
+    });
+    if (now.getTime() - this.lastSendAt < (this.o.minGapMs ?? 1500)) return 'waiting';
+    const recent = await this.d.prisma.channelOutbound.count({
+      where: { status: 'SENT', sentAt: { gt: new Date(now.getTime() - 60_000) } },
+    });
+    if (recent >= (this.o.perMinute ?? 20)) return 'waiting';
+
+    // Strict order: a failing message holds the queue until it succeeds or is given up on.
+    const row = await this.d.prisma.channelOutbound.findFirst({
+      where: { status: 'PENDING' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    if (!row) return 'idle';
+    if (row.availableAt > now) return 'waiting';
+    const claimed = await this.d.prisma.channelOutbound.updateMany({
+      where: { id: row.id, status: 'PENDING' },
+      data: { status: 'SENDING', availableAt: now },
+    });
+    if (claimed.count !== 1) return 'idle';
+
+    this.lastSendAt =
+      now.getTime() + Math.floor((this.d.random ?? Math.random)() * (this.o.jitterMs ?? 800));
+    try {
+      const chat = await this.d.chatId();
+      const sent = await this.deliver(row, chat);
+      this.d.sentIds.add(sent.id);
+      await this.d.prisma.channelOutbound.update({
+        where: { id: row.id },
+        data: { status: 'SENT', providerMessageId: sent.id, sentAt: this.now(), lastError: null },
+      });
+      return 'sent';
+    } catch (e) {
+      const attempts = row.attempts + 1;
+      const giveUp = attempts >= (this.o.maxAttempts ?? 8);
+      const updated = await this.d.prisma.channelOutbound.update({
+        where: { id: row.id },
+        data: {
+          status: giveUp ? 'FAILED' : 'PENDING',
+          attempts,
+          lastError: clip(e instanceof Error ? e.message : String(e), 300),
+          availableAt: new Date(this.now().getTime() + Math.min(600_000, 5_000 * 2 ** attempts)),
+        },
+      });
+      this.d.log?.warn(
+        { id: row.id, attempts, giveUp, err: updated.lastError },
+        'whatsapp send failed',
+      );
+      if (giveUp) this.d.onGiveUp?.(updated);
+      return 'failed';
+    }
+  }
+
+  private async deliver(row: ChannelOutbound, chat: string): Promise<{ id?: string }> {
+    const t = this.d.transport;
+    if (row.attachmentId) {
+      const a = await this.d.prisma.attachment.findUniqueOrThrow({
+        where: { id: row.attachmentId },
+      });
+      return t.sendFile(
+        chat,
+        { data: new Uint8Array(a.data), mimetype: a.mimeType, filename: a.filename },
+        { caption: row.text ?? undefined },
+      );
+    }
+    const text = row.text ?? '';
+    if (row.asVoice && this.d.media?.canSpeak && text.length <= (this.o.voiceMaxChars ?? 600)) {
+      try {
+        const wav = await this.d.media.synthesize(text);
+        return await t.sendFile(
+          chat,
+          { data: wav, mimetype: 'audio/wav', filename: 'alfred.wav' },
+          { asVoice: true },
+        );
+      } catch (e) {
+        this.d.log?.warn(
+          { err: e instanceof Error ? e.message : String(e) },
+          'voice reply failed; sending text',
+        );
+      }
+    }
+    if (this.o.typing !== false && t.setTyping) {
+      await t.setTyping(chat, true).catch(() => undefined);
+      await this.sleep(Math.min(1500, 30 * text.length));
+    }
+    try {
+      return await t.sendText(chat, text, { replyToId: row.replyToId ?? undefined });
+    } finally {
+      if (this.o.typing !== false && t.setTyping)
+        await t.setTyping(chat, false).catch(() => undefined);
+    }
+  }
+
+  start(everyMs = 1000) {
+    this.timer = setInterval(() => {
+      if (this.busy) return;
+      this.busy = true;
+      this.tick()
+        .catch((e) => this.d.log?.error({ err: String(e) }, 'outbox tick failed'))
+        .finally(() => (this.busy = false));
+    }, everyMs);
+    this.timer.unref?.();
+  }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+  }
+}

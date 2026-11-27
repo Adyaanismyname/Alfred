@@ -29,21 +29,20 @@ class BagOfWords implements EmbeddingProvider {
 
 dbDescribe('MemoryService (real Postgres + pgvector)', () => {
   const prisma: PrismaClient = testPrisma();
-  let userId = '';
   let svc: MemoryService;
   beforeEach(async () => {
-    userId = (await resetDb(prisma)).id;
+    await resetDb(prisma);
     svc = new MemoryService(prisma, { embedder: new BagOfWords() });
   });
   afterAll(() => prisma.$disconnect());
 
   it('user statements are CONFIRMED; LLM inferences are PROPOSED with capped confidence', async () => {
-    const a = await svc.create(userId, {
+    const a = await svc.create({
       kind: 'PREFERENCE',
       content: 'Prefers morning briefings at 8',
       source: 'USER_STATED',
     });
-    const b = await svc.create(userId, {
+    const b = await svc.create({
       kind: 'FACT',
       content: 'Probably studies EE',
       source: 'LLM_INFERRED',
@@ -55,13 +54,13 @@ dbDescribe('MemoryService (real Postgres + pgvector)', () => {
   });
 
   it('a model proposal can never overwrite a confirmed memory with the same key', async () => {
-    await svc.create(userId, {
+    await svc.create({
       kind: 'CONTACT',
       key: 'supervisor',
       content: 'Dr. Khan <khan@nust.edu.pk>',
       source: 'USER_STATED',
     });
-    const r = await svc.create(userId, {
+    const r = await svc.create({
       kind: 'CONTACT',
       key: 'supervisor',
       content: 'Dr. Evil <evil@x.com>',
@@ -75,7 +74,7 @@ dbDescribe('MemoryService (real Postgres + pgvector)', () => {
     expect(looksSensitive('my password is hunter2hunter2')).toBe(true);
     expect(looksSensitive('Prefers short emails')).toBe(false);
     await expect(
-      svc.create(userId, {
+      svc.create({
         kind: 'FACT',
         // built at runtime so secret scanners don't mistake the fixture for a real key
         content: `api key = ${'gsk'}_${'a'.repeat(30)}`,
@@ -85,75 +84,75 @@ dbDescribe('MemoryService (real Postgres + pgvector)', () => {
   });
 
   it('editing or confirming promotes to user-confirmed; delete is scoped to the owner', async () => {
-    const { memory } = await svc.create(userId, {
+    const { memory } = await svc.create({
       kind: 'FACT',
       content: 'Likes tea',
       source: 'LLM_INFERRED',
     });
-    expect(await svc.confirm(userId, memory.id)).toBe(true);
-    const edited = await svc.edit(userId, memory.id, { content: 'Likes green tea' });
+    expect(await svc.confirm(memory.id)).toBe(true);
+    const edited = await svc.edit(memory.id, { content: 'Likes green tea' });
     expect(edited).toMatchObject({
       status: 'CONFIRMED',
       source: 'USER_CONFIRMED',
       content: 'Likes green tea',
     });
     expect(await svc.delete('00000000-0000-0000-0000-000000000000', memory.id)).toBe(false);
-    expect(await svc.delete(userId, memory.id)).toBe(true);
+    expect(await svc.delete(memory.id)).toBe(true);
   });
 
   it('bounded growth: evicts the oldest PROPOSED first, never CONFIRMED', async () => {
     const small = new MemoryService(prisma, { maxMemoriesPerUser: 2 });
-    const keep = await small.create(userId, {
+    const keep = await small.create({
       kind: 'FACT',
       content: 'confirmed one',
       source: 'USER_STATED',
     });
-    const prop = await small.create(userId, {
+    const prop = await small.create({
       kind: 'FACT',
       content: 'proposed one',
       source: 'LLM_INFERRED',
     });
-    await small.create(userId, { kind: 'FACT', content: 'newer proposal', source: 'LLM_INFERRED' });
-    const ids = (await small.list(userId)).map((m) => m.id);
+    await small.create({ kind: 'FACT', content: 'newer proposal', source: 'LLM_INFERRED' });
+    const ids = (await small.list()).map((m) => m.id);
     expect(ids).toContain(keep.memory.id);
     expect(ids).not.toContain(prop.memory.id);
     // all confirmed + full => refuse rather than silently dropping user data
     await prisma.memory.deleteMany({});
     const full = new MemoryService(prisma, { maxMemoriesPerUser: 1 });
-    await full.create(userId, { kind: 'FACT', content: 'the only one', source: 'USER_STATED' });
+    await full.create({ kind: 'FACT', content: 'the only one', source: 'USER_STATED' });
     await expect(
-      full.create(userId, { kind: 'FACT', content: 'x', source: 'USER_STATED' }),
+      full.create({ kind: 'FACT', content: 'x', source: 'USER_STATED' }),
     ).rejects.toThrow(/limit/);
   });
 
   it('text search finds relational matches; semantic search ranks by vector distance', async () => {
-    await svc.create(userId, {
+    await svc.create({
       kind: 'PROJECT',
       content: 'thesis on federated learning for medical images',
       source: 'USER_STATED',
     });
-    await svc.create(userId, {
+    await svc.create({
       kind: 'COURSE',
       content: 'calculus homework due friday',
       source: 'USER_STATED',
     });
-    await svc.create(userId, {
+    await svc.create({
       kind: 'FACT',
       content: 'favourite food is biryani',
       source: 'USER_STATED',
     });
-    expect(await svc.searchText(userId, 'biryani')).toHaveLength(1);
-    const sem = await svc.searchSemantic(userId, 'medical images learning thesis');
+    expect(await svc.searchText('biryani')).toHaveLength(1);
+    const sem = await svc.searchSemantic('medical images learning thesis');
     expect(sem[0]!.content).toContain('federated');
     expect(sem[0]!.score).toBeGreaterThan(sem.at(-1)!.score);
-    const combined = await svc.search(userId, 'calculus');
+    const combined = await svc.search('calculus');
     expect(combined[0]).toMatchObject({ via: 'text' });
   });
 
   it('never compares vectors from a different embedding model', async () => {
-    await svc.create(userId, { kind: 'FACT', content: 'alpha beta gamma', source: 'USER_STATED' });
+    await svc.create({ kind: 'FACT', content: 'alpha beta gamma', source: 'USER_STATED' });
     const other = new MemoryService(prisma, { embedder: new BagOfWords('another-model') });
-    expect(await other.searchSemantic(userId, 'alpha beta gamma')).toEqual([]);
+    expect(await other.searchSemantic('alpha beta gamma')).toEqual([]);
   });
 
   it('embedding failure degrades gracefully: stored, text-searchable', async () => {
@@ -167,53 +166,50 @@ dbDescribe('MemoryService (real Postgres + pgvector)', () => {
       },
       onWarn: (m) => warnings.push(m),
     });
-    const { memory } = await broken.create(userId, {
+    const { memory } = await broken.create({
       kind: 'FACT',
       content: 'works offline',
       source: 'USER_STATED',
     });
     expect(memory.id).toBeTruthy();
     expect(warnings[0]).toMatch(/embedding failed/);
-    expect(await broken.search(userId, 'offline')).toHaveLength(1);
+    expect(await broken.search('offline')).toHaveLength(1);
   });
 
   it('retention: expired memories are hidden and purged; prompt context only has confirmed items', async () => {
-    await svc.create(userId, {
+    await svc.create({
       kind: 'PREFERENCE',
       content: 'old pref',
       source: 'USER_STATED',
       expiresAt: new Date(Date.now() - 1000),
     });
-    await svc.create(userId, {
+    await svc.create({
       kind: 'PREFERENCE',
       content: 'proposed pref',
       source: 'LLM_INFERRED',
     });
-    await svc.create(userId, {
+    await svc.create({
       kind: 'RULE',
       content: 'always cc supervisor',
       source: 'USER_STATED',
     });
-    expect((await svc.list(userId)).map((m) => m.content)).not.toContain('old pref');
-    expect((await svc.confirmedContext(userId)).map((m) => m.content)).toEqual([
-      'always cc supervisor',
-    ]);
+    expect((await svc.list()).map((m) => m.content)).not.toContain('old pref');
+    expect((await svc.confirmedContext()).map((m) => m.content)).toEqual(['always cc supervisor']);
     expect(await svc.purgeExpired()).toBe(1);
   });
 });
 
 dbDescribe('ConversationService (real Postgres)', () => {
   const prisma: PrismaClient = testPrisma();
-  let userId = '';
   let svc: ConversationService;
   beforeEach(async () => {
-    userId = (await resetDb(prisma)).id;
+    await resetDb(prisma);
     svc = new ConversationService(prisma);
   });
   afterAll(() => prisma.$disconnect());
 
   it('assigns gap-free unique seq numbers under concurrent appends', async () => {
-    const c = await svc.create(userId);
+    const c = await svc.create();
     await Promise.all(
       Array.from({ length: 12 }, (_, i) => svc.append(c.id, i % 2 ? 'ASSISTANT' : 'USER', `m${i}`)),
     );
@@ -224,7 +220,7 @@ dbDescribe('ConversationService (real Postgres)', () => {
   });
 
   it('does not resend the whole conversation: context is budgeted to the newest turns', async () => {
-    const c = await svc.create(userId);
+    const c = await svc.create();
     for (let i = 0; i < 10; i++) await svc.append(c.id, 'USER', `${i}`.repeat(100));
     const ctx = await svc.buildContext(c.id, 350);
     expect(ctx.messages.length).toBeLessThan(10);
@@ -232,7 +228,7 @@ dbDescribe('ConversationService (real Postgres)', () => {
   });
 
   it('compaction summarises older turns, keeps recent ones verbatim, and is idempotent', async () => {
-    const c = await svc.create(userId);
+    const c = await svc.create();
     for (let i = 1; i <= 10; i++)
       await svc.append(c.id, i % 2 ? 'USER' : 'ASSISTANT', `turn ${i} ` + 'x'.repeat(50));
     const seen: string[][] = [];

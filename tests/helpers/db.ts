@@ -1,5 +1,5 @@
 import { describe } from 'vitest';
-import { createPrisma, ensureOwnerUser, type PrismaClient } from '@alfred/database';
+import { createPrisma, type PrismaClient } from '@alfred/database';
 
 /** DB-backed suites run only when TEST_DATABASE_URL is set (see infrastructure/deployment/test-db.sh). */
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
@@ -17,11 +17,10 @@ export function testPrisma(): PrismaClient {
   return createPrisma(TEST_DB_URL!);
 }
 
-/** Empties every table except migration history, then creates the single owner. */
+/** Empties every table except migration history, . */
 export async function resetDb(prisma: PrismaClient) {
   const tables = await prisma.$queryRaw<Array<{ tablename: string }>>`
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
   const list = tables.map((t) => `"${t.tablename}"`).join(', ');
   await prisma.$executeRawUnsafe(`TRUNCATE ${list} RESTART IDENTITY CASCADE`);
-  return ensureOwnerUser(prisma, { displayName: 'Test Owner' });
 }
