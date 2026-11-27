@@ -16,6 +16,10 @@ const FAIL_TEXT: Record<string, string> = {
   llm_timeout: 'the language model timed out',
   llm_server: 'the language model had a server error',
   llm_connection: 'I could not reach the language model',
+  llm_bad_request: 'the model service rejected my request',
+  llm_auth: "my model key isn't being accepted",
+  llm_invalid_response: "the model sent back something I couldn't read",
+  internal_error: 'I hit an internal error',
 };
 
 /**
@@ -110,7 +114,8 @@ export class Settler {
       else {
         const why = r.limitHit
           ? 'I hit a safety limit before finishing'
-          : (FAIL_TEXT[r.failureReason ?? ''] ?? 'something went wrong on my side');
+          : (FAIL_TEXT[r.failureReason ?? ''] ??
+            `something went wrong on my side: ${r.failureReason ?? 'unknown reason'}`);
         text = `Sorry, I hit a snag and couldn't finish that (${why}). Mind asking me again?`;
       }
       const spoken = await this.wantsVoice(r.id);

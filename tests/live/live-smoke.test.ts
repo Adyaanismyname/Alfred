@@ -202,6 +202,11 @@ dbDescribe('live evaluation plumbing', () => {
     expect(a.llm.requests[0]!.tools!.map((t) => t.name)).toContain('submit_answer');
     const n = await run('D11', 'natural', [{ text: 'doing good, you?' }], [1]);
     expect(n.llm.requests[0]!.tools!.map((t) => t.name)).not.toContain('submit_answer');
+    // the instructions must agree with the tools: no variant in natural mode may mention a tool it does not offer
+    for (const v of ['natural', 'minimal-prompt', 'context', 'catalog']) {
+      const x = await run('D11', v, [{ text: 'hi' }], [1]);
+      expect(String(x.llm.requests[0]!.messages[0]!.content), v).not.toMatch(/submit_answer/);
+    }
   });
 
   it('a tool failure the reply never mentions triggers one honesty reminder, then the model is trusted', async () => {
