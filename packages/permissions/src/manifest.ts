@@ -1,5 +1,5 @@
 import { ToolPolicy } from '@alfred/contracts';
-import { integrationDefs } from './manifest-integrations.js';
+import { codingDefs, integrationDefs, utilityDefs } from './manifest-integrations.js';
 
 import type { ToolDef } from './manifest-integrations.js';
 
@@ -24,6 +24,10 @@ const defs: ToolDef[] = [
     externalSideEffects: true,
     requiresApproval: true,
     idempotency: 'not_idempotent',
+    verify: {
+      tool: 'demo_verify_note',
+      argsFrom: { position: 'result.position', recipient: 'args.recipient', text: 'args.text' },
+    },
   },
   {
     name: 'memory_search',
@@ -41,6 +45,8 @@ const defs: ToolDef[] = [
     idempotency: 'key_required',
   },
   ...integrationDefs,
+  ...codingDefs,
+  ...utilityDefs,
   // Restricted example: registered so it is *known and denied*, never executable.
   {
     name: 'admin_rotate_credentials',

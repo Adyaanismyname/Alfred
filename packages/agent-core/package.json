@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "@alfred/contracts": "workspace:*",
+    "@alfred/llm-provider": "workspace:*",
     "@alfred/permissions": "workspace:*",
-    "@alfred/llm-provider": "workspace:*"
+    "ajv": "8.20.0"
   }
 }

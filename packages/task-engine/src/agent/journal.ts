@@ -8,6 +8,7 @@ const STATUS: Record<ToolOutcome, ToolCallStatus> = {
   timeout: 'FAILED',
   blocked: 'DENIED',
   invalid_arguments: 'FAILED',
+  invalid_output: 'FAILED',
   unknown_outcome: 'UNKNOWN_OUTCOME',
 };
 

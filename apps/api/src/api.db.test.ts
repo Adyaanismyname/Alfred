@@ -208,7 +208,10 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
 
     await runner.process(r.taskId);
     expect(sent).toEqual([NOTE]);
-    expect((await json(await api('GET', `/v1/runs/${r.runId}`))).answer).toBe('Queued.');
+    const answer = (await json(await api('GET', `/v1/runs/${r.runId}`))).answer as string;
+    expect(answer).toContain('Queued.');
+    // no independent verifier exists for this stub tool, so the harness says so instead of implying certainty
+    expect(answer).toMatch(/demo_send_note: executed, not independently verified/);
   });
 
   it('cancel and event timeline endpoints work; reconcile refuses tasks that are not awaiting it', async () => {

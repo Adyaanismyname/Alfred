@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { defineTool, type ServerDeps } from '../define-tool.js';
+import { calculate, CalcError, dateMath, DateMathError, isValidTimezone } from '@alfred/toolkit';
+import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
 import { registerMemoryTools, type MemoryToolDeps } from './memory.js';
 
 export interface DemoOutbox {
@@ -54,6 +55,82 @@ export function registerTools(
     handler: async ({ recipient, text }) => {
       opts.outbox.items.push({ recipient, text, at: new Date().toISOString() });
       return { queued: true as const, position: opts.outbox.items.length };
+    },
+  });
+
+  // ---- deterministic helpers: the model must not do arithmetic or date maths itself
+  defineTool(server, deps, {
+    name: 'util_calculate',
+    title: 'Calculator',
+    input: z.object({ expression: z.string().min(1).max(300) }),
+    output: z.object({ expression: z.string(), value: z.number() }),
+    handler: async ({ expression }) => {
+      try {
+        return { expression, value: calculate(expression) };
+      } catch (e) {
+        if (e instanceof CalcError) throw new ToolInputError(`cannot evaluate: ${e.message}`);
+        throw e;
+      }
+    },
+  });
+
+  defineTool(server, deps, {
+    name: 'util_date_math',
+    title: 'Date maths',
+    input: z.object({
+      op: z.enum(['add', 'diff', 'weekday', 'start_of_day']),
+      from: z.string().min(8).max(40).describe('ISO 8601 date or date-time'),
+      to: z.string().min(8).max(40).optional().describe('required for diff'),
+      amount: z.number().optional().describe('required for add (may be negative)'),
+      unit: z.enum(['days', 'hours', 'minutes']).optional().describe('required for add'),
+      timezone: z.string().optional().describe('IANA zone; defaults to the user timezone'),
+    }),
+    output: z.object({
+      utc: z.string().optional(),
+      local: z.string().optional(),
+      weekday: z.string().optional(),
+      days: z.number().optional(),
+      hours: z.number().optional(),
+      minutes: z.number().optional(),
+      calendarDays: z.number().optional(),
+    }),
+    handler: async (a) => {
+      const timezone = a.timezone ?? opts.defaultTimezone;
+      if (!isValidTimezone(timezone)) throw new ToolInputError(`unknown timezone ${timezone}`);
+      try {
+        switch (a.op) {
+          case 'add':
+            if (a.amount === undefined || !a.unit)
+              throw new ToolInputError('add needs amount and unit');
+            return dateMath({ op: 'add', from: a.from, amount: a.amount, unit: a.unit, timezone });
+          case 'diff':
+            if (!a.to) throw new ToolInputError('diff needs "to"');
+            return dateMath({ op: 'diff', from: a.from, to: a.to, timezone });
+          default:
+            return dateMath({ op: a.op, from: a.from, timezone });
+        }
+      } catch (e) {
+        if (e instanceof DateMathError) throw new ToolInputError(e.message);
+        throw e;
+      }
+    },
+  });
+
+  // DEMO verifier for demo_send_note: an independent read of the outbox, not the sender's own report.
+  defineTool(server, deps, {
+    name: 'demo_verify_note',
+    title: 'Demo: verify note',
+    input: z.object({ position: z.number().int().min(1), recipient: z.string(), text: z.string() }),
+    output: z.object({ verified: z.boolean(), detail: z.string() }),
+    handler: async ({ position, recipient, text }) => {
+      const item = opts.outbox.items[position - 1];
+      const verified = item?.recipient === recipient && item?.text === text;
+      return {
+        verified,
+        detail: verified
+          ? `found at position ${position}`
+          : `nothing matching at position ${position}`,
+      };
     },
   });
 

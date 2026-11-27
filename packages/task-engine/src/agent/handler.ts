@@ -139,6 +139,8 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
       );
 
       const base = {
+        // 'fast' may have been promoted to 'reasoning'; a resumed run must not fall back to the weaker model
+        profile: outcome.profile,
         status: RUN_STATUS[outcome.status],
         iterations: outcome.stats.iterations,
         toolCallCount: outcome.stats.toolCalls,
@@ -269,6 +271,8 @@ async function recordEvent(d: AgentHandlerDeps, ctx: { task: { id: string } }, e
     case 'tool.requested':
     case 'tool.denied':
     case 'tool.approval_required':
+    case 'model.escalated':
+    case 'answer.checked':
     case 'tool.completed': {
       const { runId: _r, type, ...rest } = e;
       await d.prisma.taskEvent.create({

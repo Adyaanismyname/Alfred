@@ -330,6 +330,9 @@ importers:
       '@alfred/permissions':
         specifier: workspace:*
         version: link:../../packages/permissions
+      '@alfred/toolkit':
+        specifier: workspace:*
+        version: link:../../packages/toolkit
       '@modelcontextprotocol/node':
         specifier: 2.1.2
         version: 2.1.2(@modelcontextprotocol/server@2.4.0)
@@ -351,6 +354,9 @@ importers:
       '@alfred/permissions':
         specifier: workspace:*
         version: link:../permissions
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
 
   packages/config:
     dependencies:
@@ -383,6 +389,27 @@ importers:
         specifier: 7.10.1
         version: 7.10.1(@types/node@24.19.4)(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
 
+  packages/evals:
+    dependencies:
+      '@alfred/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@alfred/config':
+        specifier: workspace:*
+        version: link:../config
+      '@alfred/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@alfred/llm-provider':
+        specifier: workspace:*
+        version: link:../llm-provider
+      '@alfred/permissions':
+        specifier: workspace:*
+        version: link:../permissions
+      '@alfred/toolkit':
+        specifier: workspace:*
+        version: link:../toolkit
+
   packages/integrations:
     dependencies:
       '@alfred/contracts':
@@ -391,6 +418,9 @@ importers:
       '@alfred/database':
         specifier: workspace:*
         version: link:../database
+      '@alfred/toolkit':
+        specifier: workspace:*
+        version: link:../toolkit
       '@googleapis/calendar':
         specifier: 20.2.0
         version: 20.2.0
@@ -484,6 +514,8 @@ importers:
       ioredis:
         specifier: 6.1.0
         version: 6.1.0
+
+  packages/toolkit: {}
 
 packages:
 

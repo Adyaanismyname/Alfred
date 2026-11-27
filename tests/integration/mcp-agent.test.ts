@@ -76,7 +76,13 @@ const tc = (name: string, args: unknown, id?: string) => ({
 describe('MCP server <-> client <-> agent (real HTTP, real SDK)', () => {
   it('discovers tools with JSON schemas through the MCP client', async () => {
     const tools = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['demo_send_note', 'system_get_time']);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'demo_send_note',
+      'demo_verify_note',
+      'system_get_time',
+      'util_calculate',
+      'util_date_math',
+    ]);
     expect(tools.find((t) => t.name === 'demo_send_note')!.inputSchema).toMatchObject({
       type: 'object',
       required: ['recipient', 'text'],

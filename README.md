@@ -63,6 +63,13 @@ mistaken for a real model) but everything else is real: MCP over HTTP, the permi
 approval prompt, signed grants and server-side verification. With Groq configured (see
 `.env.example`) the same command talks to the live model.
 
+## Reliability
+
+Alfred does not rely on the model being honest. Answers about your data must cite tool evidence, figures and
+names are checked against it, actions are verified before success is reported, failures are always disclosed,
+and the 20B model escalates to the 120B on complexity or failure. A 60-task evaluation suite measures it.
+See [docs/RELIABILITY.md](docs/RELIABILITY.md); run it with `pnpm eval`.
+
 ## Deploy
 
 **Dokploy** (recommended): connect the private repo with Dokploy's GitHub App, create a _Docker Compose_ service

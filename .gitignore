@@ -12,3 +12,4 @@ infrastructure/nginx/webroot
 .vitest
 backups
 .deploy-previous
+eval-results

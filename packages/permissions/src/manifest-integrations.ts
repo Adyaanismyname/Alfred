@@ -74,6 +74,14 @@ export const integrationDefs: ToolDef[] = [
     'Fetch a text-like attachment within the size limit; other types return metadata only.',
   ),
   read(
+    'gmail_verify_sent',
+    'Check that a draft was really sent (gone from Drafts, present in Sent with the same content hash). Verifies gmail_send_draft.',
+  ),
+  read(
+    'calendar_verify_event',
+    'Check that an event really exists in the calendar. Verifies calendar_create_event.',
+  ),
+  read(
     'gmail_get_draft',
     'Show a draft (recipients, subject, body, content hash). Used to preview what a send would do.',
   ),
@@ -90,7 +98,13 @@ export const integrationDefs: ToolDef[] = [
   approval(
     'gmail_send_draft',
     'SEND a draft. Requires approval of this exact draftId and contentHash; refuses if the draft changed.',
-    { previewTool: 'gmail_get_draft' },
+    {
+      previewTool: 'gmail_get_draft',
+      verify: {
+        tool: 'gmail_verify_sent',
+        argsFrom: { draftId: 'args.draftId', contentHash: 'args.contentHash' },
+      },
+    },
   ),
   approval('gmail_apply_label', 'Add or remove labels on a message.'),
   approval('gmail_archive_message', 'Archive a message (remove it from the inbox).'),
@@ -103,7 +117,10 @@ export const integrationDefs: ToolDef[] = [
   approval(
     'calendar_create_event',
     'Create a calendar event. Idempotent by `key`: the same key never creates a second event.',
-    { idempotency: 'naturally_idempotent' },
+    {
+      idempotency: 'naturally_idempotent',
+      verify: { tool: 'calendar_verify_event', argsFrom: { eventId: 'result.eventId' } },
+    },
   ),
   approval('calendar_reschedule_event', 'Move an existing event to a new time.'),
   approval('calendar_cancel_event', 'Cancel (delete) an existing event.'),
@@ -142,4 +159,43 @@ export const integrationDefs: ToolDef[] = [
     'automation_propose',
     "Propose a recurring automation. It is saved disabled and awaiting the user's confirmation; the user sees a preview first.",
   ),
+];
+
+/** Deterministic helpers: the model must delegate arithmetic and date maths instead of doing it "in its head". */
+export const utilityDefs: ToolDef[] = [
+  read(
+    'util_calculate',
+    'Evaluate an arithmetic expression exactly (+ - * / % ^, parentheses, sqrt, round, min, max, abs). Use this for ALL calculations, including averages, percentages and totals.',
+  ),
+  read(
+    'util_date_math',
+    'Date arithmetic in a timezone: add/subtract days/hours/minutes to an instant, difference between two instants, weekday of a date. Use this for ALL date and deadline calculations.',
+  ),
+  read(
+    'demo_verify_note',
+    'DEMO: check that a note really is in the demo outbox (verifies demo_send_note).',
+  ),
+];
+
+/** Coding tasks (Milestone 5). Declared now so the harness can reason about them; invisible until implemented. */
+export const codingDefs: ToolDef[] = [
+  read('coding_list_projects', 'List registered coding projects.'),
+  read('coding_get_project_status', 'Status of a registered project (branch, last task).'),
+  read('coding_get_task_status', 'Status of a coding task: queued, running, succeeded, failed.'),
+  read('coding_get_task_logs', 'Recent log lines of a coding task (untrusted content).'),
+  read('coding_get_diff', 'The git diff produced by a coding task.'),
+  read('coding_get_test_results', 'Test results recorded for a coding task.'),
+  read('coding_get_usage', 'Cost and token usage of coding tasks.'),
+  approval(
+    'coding_start_task',
+    'Start an autonomous coding task in an isolated workspace. Consumes budget, so it needs approval.',
+    { accountArg: 'project' },
+  ),
+  approval('coding_continue_task', 'Continue a previous coding task with a new instruction.', {
+    accountArg: 'project',
+  }),
+  approval('coding_create_pull_request', 'Open a pull request for a finished coding task.', {
+    accountArg: 'project',
+  }),
+  internal('coding_cancel_task', 'Cancel a running coding task.'),
 ];

@@ -107,7 +107,13 @@ export class McpToolClient implements ToolGateway {
           this.o.onWarn?.('skipping tool with incompatible input schema', { tool: t.name });
           continue;
         }
-        out.push({ name: t.name, description: t.description, inputSchema: parameters });
+        const { $schema: _s, ...outputSchema } = (t.outputSchema ?? {}) as Record<string, unknown>;
+        out.push({
+          name: t.name,
+          description: t.description,
+          inputSchema: parameters,
+          ...(t.outputSchema ? { outputSchema } : {}),
+        });
       }
       this.cache = { at: Date.now(), tools: out };
       return out;
