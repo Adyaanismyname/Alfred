@@ -440,3 +440,52 @@ describe('chat rendering (how a person texts)', () => {
     );
   });
 });
+
+describe('chat rendering does not repeat itself', () => {
+  it('drops a fact the headline already says, keeps one it does not, and adds no boilerplate for a verified action', async () => {
+    const { renderChat, covers } = await import('./answer.js');
+    const l = new EvidenceLedger();
+    l.add({
+      tool: 'responsibility_add',
+      toolCallId: 'c',
+      retrievedAt: '2026-11-27T10:00:00.000Z',
+      ok: true,
+      sideEffect: false,
+      write: true,
+      verification: { status: 'not_required' },
+      stale: false,
+      data: {},
+    });
+    l.add({
+      tool: 'whatsapp_send_message',
+      toolCallId: 'd',
+      retrievedAt: '2026-11-27T10:00:00.000Z',
+      ok: true,
+      sideEffect: true,
+      write: true,
+      verification: { status: 'verified' },
+      stale: false,
+      data: {},
+    });
+    const text = renderChat(
+      {
+        answer: "Done, I'll remind you about cancelling ChatGPT on Sunday and Monday.",
+        facts: [
+          { claim: "A reminder 'Cancel ChatGPT' was created", evidence: ['E1'] },
+          { claim: 'Reminders are set for Sunday and Monday morning', evidence: ['E1'] },
+          { claim: 'The plan renews on 3 December', evidence: ['E1'] },
+        ],
+      },
+      l,
+    );
+    expect(
+      covers(
+        'I will remind you about cancelling ChatGPT on Sunday',
+        'Reminder about cancelling ChatGPT on Sunday',
+      ),
+    ).toBe(true);
+    expect(text).toContain('renews on 3 December');
+    expect(text.match(/ChatGPT/g)!.length).toBe(1);
+    expect(text).not.toMatch(/done, and I checked|I ran/i);
+  });
+});

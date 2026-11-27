@@ -168,7 +168,7 @@ dbDescribe('scheduler (database-backed)', () => {
     const ns = await prisma.notification.findMany({ orderBy: { createdAt: 'asc' } });
     expect(ns.map((n) => n.title)).toEqual(['Reminder', 'Reminder', 'Overdue', 'Overdue']);
     expect(ns[0]!.body).toContain('Submit thesis form');
-    expect(ns[0]!.body).toContain('Reply "done"');
+    expect(ns[0]!.body).toContain("Tell me when it's done");
     await resp.complete(row.id);
     clock = iso('2027-01-01T00:00:00Z');
     await sched.tick();

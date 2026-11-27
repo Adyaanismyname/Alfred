@@ -106,12 +106,12 @@ export class Settler {
         text = last?.content.trim() || 'Done.';
       } else if (r.status === 'RECONCILIATION_REQUIRED')
         text =
-          'I started an action but lost track of whether it actually happened, so I did not repeat it. Please check, then tell me whether it went through.';
+          "I started something but lost track of whether it actually went through, so I didn't try it again. Can you check and tell me?";
       else {
         const why = r.limitHit
           ? 'I hit a safety limit before finishing'
           : (FAIL_TEXT[r.failureReason ?? ''] ?? 'something went wrong on my side');
-        text = `I could not finish that: ${why}. Ask me again and I will retry.`;
+        text = `Sorry, I hit a snag and couldn't finish that (${why}). Mind asking me again?`;
       }
       const spoken = await this.wantsVoice(r.id);
       await this.outbox.enqueueText(keyOf(r), text, {

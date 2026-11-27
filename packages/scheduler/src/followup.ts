@@ -6,6 +6,15 @@ const H = 3_600_000;
 const OVERDUE_GAPS_H = [4, 24, 48, 72, 168];
 export const MAX_FOLLOW_UPS = 8;
 
+/** The reminders that will be sent before the due time, for telling the owner exactly what to expect. */
+export function plannedReminders(r: { dueAt: Date | null; mode: FollowUpMode }, now: Date): Date[] {
+  if (r.mode === 'none' && !r.dueAt) return [];
+  if (!r.dueAt) return [new Date(now.getTime() + 72 * H)];
+  const due = r.dueAt.getTime();
+  const at = r.mode === 'standard' ? [due - 24 * H, due - 2 * H, due] : [due];
+  return at.filter((t) => t > now.getTime()).map((t) => new Date(t));
+}
+
 export type FollowUpMode = 'standard' | 'at_due' | 'none';
 
 export function nextFollowUp(

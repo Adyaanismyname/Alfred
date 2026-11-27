@@ -26,7 +26,14 @@ const s = createMcpHttpServer({
   log,
   nonces: new PostgresNonceStore(prisma), // replay protection survives restarts
   memory: { memory },
-  assistant: { prisma, timezone: env.USER_TIMEZONE },
+  demoTools: env.ENABLE_DEMO_TOOLS,
+  assistant: {
+    prisma,
+    timezone: env.USER_TIMEZONE,
+    thirdParty: env.WHATSAPP_ALLOW_THIRD_PARTY
+      ? { dailyLimit: env.WHATSAPP_THIRD_PARTY_DAILY_LIMIT }
+      : undefined,
+  },
 });
 
 s.http.listen(env.MCP_PORT, '0.0.0.0', () =>

@@ -25,6 +25,8 @@ export interface McpHttpServerOptions {
   memory?: MemoryToolDeps;
   /** Enables responsibility, briefing and file tools. Needs the database. */
   assistant?: AssistantToolDeps;
+  /** Register the demo stubs (default true; the real server sets it from ENABLE_DEMO_TOOLS). */
+  demoTools?: boolean;
 }
 
 function bearerOk(header: string | undefined, token: string): boolean {
@@ -54,6 +56,7 @@ export function createMcpHttpServer(o: McpHttpServerOptions): {
       outbox,
       memory: o.memory,
       assistant: o.assistant,
+      demoTools: o.demoTools,
     });
     return s;
   });

@@ -200,3 +200,50 @@ describe('GroqProvider', () => {
     ]);
   });
 });
+
+describe('the chat profile', () => {
+  const reply = {
+    choices: [{ finish_reason: 'stop', message: { content: 'hi', tool_calls: [] } }],
+    usage: { prompt_tokens: 10, completion_tokens: 5 },
+  };
+  const run = async (
+    cfgModels: Record<string, string>,
+    cfgPricing: Record<string, { inputPerMTokUsd: number; outputPerMTokUsd: number }>,
+  ) => {
+    const create = vi.fn(async () => reply);
+    const p = new GroqProvider({
+      apiKey: 'k',
+      models: cfgModels as never,
+      pricing: cfgPricing as never,
+      client: {
+        chat: { completions: { create } },
+        models: { list: async () => ({ data: [] }) },
+      } as never,
+    });
+    const r = await p.chat({
+      profile: 'chat',
+      messages: [{ role: 'user', content: 'x' }],
+      maxOutputTokens: 50,
+    });
+    return { used: (create.mock.calls[0] as unknown as [{ model: string }])[0].model, r, p };
+  };
+  const price = (n: number) => ({ inputPerMTokUsd: n, outputPerMTokUsd: n });
+
+  it('uses its own model and price when configured', async () => {
+    const { used, r } = await run(
+      { fast: 'small', reasoning: 'big', chat: 'conv' },
+      { fast: price(1), reasoning: price(2), chat: price(10) },
+    );
+    expect(used).toBe('conv');
+    expect(r.estimatedCostUsd).toBeCloseTo((10 * 10 + 5 * 10) / 1e6, 10);
+  });
+  it('falls back to the reasoning model and its price when no chat model is configured', async () => {
+    const { used, r, p } = await run(
+      { fast: 'small', reasoning: 'big' },
+      { fast: price(1), reasoning: price(2) },
+    );
+    expect(used).toBe('big');
+    expect(r.estimatedCostUsd).toBeCloseTo((10 * 2 + 5 * 2) / 1e6, 10);
+    expect((await p.validateModels()).map((m) => m.profile).sort()).toEqual(['fast', 'reasoning']);
+  });
+});

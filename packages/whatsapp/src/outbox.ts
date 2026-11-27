@@ -178,7 +178,9 @@ export class Outbox {
     }
   }
 
-  private async deliver(row: ChannelOutbound, chat: string): Promise<{ id?: string }> {
+  private async deliver(row: ChannelOutbound, ownerChat: string): Promise<{ id?: string }> {
+    // A message for a third party goes to that number; everything else goes to the owner.
+    const chat = row.recipient ? this.d.transport.defaultChatId(row.recipient) : ownerChat;
     const t = this.d.transport;
     if (row.attachmentId) {
       const a = await this.d.prisma.attachment.findUniqueOrThrow({

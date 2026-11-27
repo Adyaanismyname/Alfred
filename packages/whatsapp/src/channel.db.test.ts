@@ -155,6 +155,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       expect(rs).toHaveLength(1);
       expect(rs[0]).toMatchObject({ origin: 'whatsapp', idempotencyKey: `wa:${m.id}` });
       expect(await lastRunMessage()).toBe('what is on my plate today?');
+      expect(rs[0]!.profile).toBe('chat'); // conversation runs on the chat model
     });
 
     it('merges consecutive messages into one request', async () => {
@@ -314,7 +315,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       expect(done).toMatchObject({ status: 'APPROVED', decidedVia: 'whatsapp' });
       expect(done.grant).toBeTruthy();
       await drain();
-      expect(tx.sent.at(-1)!.text).toMatch(/Approved: demo send note/);
+      expect(tx.sent.at(-1)!.text).toMatch(/^On it\.$/);
 
       const b = await pendingApproval();
       await ch.settler.tick();
@@ -333,7 +334,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       await ch.inbox.flush();
       expect(await prisma.approval.count({ where: { status: 'PENDING' } })).toBe(3);
       await drain();
-      expect(tx.sent.at(-1)!.text).toMatch(/You have 3 requests waiting/);
+      expect(tx.sent.at(-1)!.text).toMatch(/3 things waiting on you/);
 
       await ch.inbox.receive(msg('no 2'));
       await ch.inbox.flush();
@@ -443,7 +444,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       const texts = tx.sent.map((s) => s.text);
       expect(texts).toContain('You have 2 assignments due.');
       expect(
-        texts.some((t) => /could not finish that: the language model timed out/.test(t ?? '')),
+        texts.some((t) => /couldn't finish that \(the language model timed out\)/.test(t ?? '')),
       ).toBe(true);
       expect(texts.some((t) => t?.includes('API caller'))).toBe(false);
     });

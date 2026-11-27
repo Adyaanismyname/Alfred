@@ -1,6 +1,10 @@
 // Provider-independent LLM interface. Concrete providers live in sibling entry points.
 
-export type ModelProfile = 'fast' | 'reasoning';
+/**
+ * fast: cheap background work. reasoning: hard problems and escalation. chat: the owner's live conversation. If no
+ * `chat` model is configured it uses the `reasoning` one.
+ */
+export type ModelProfile = 'fast' | 'reasoning' | 'chat';
 
 export interface LlmToolCall {
   id: string;

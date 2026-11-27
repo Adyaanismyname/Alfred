@@ -27,6 +27,8 @@ export function registerTools(
     outbox: DemoOutbox;
     memory?: MemoryToolDeps;
     assistant?: AssistantToolDeps;
+    /** Register the demo stubs. Default true so tests keep working; production sets it from ENABLE_DEMO_TOOLS. */
+    demoTools?: boolean;
   },
 ): void {
   defineTool(server, deps, {
@@ -53,16 +55,17 @@ export function registerTools(
   });
 
   // DEMO tool: no real external effect. Exists to exercise the approval path end to end.
-  defineTool(server, deps, {
-    name: 'demo_send_note',
-    title: 'Demo: send note',
-    input: z.object({ recipient: z.string().min(1).max(200), text: z.string().min(1).max(2000) }),
-    output: z.object({ queued: z.literal(true), position: z.number() }),
-    handler: async ({ recipient, text }) => {
-      opts.outbox.items.push({ recipient, text, at: new Date().toISOString() });
-      return { queued: true as const, position: opts.outbox.items.length };
-    },
-  });
+  if (opts.demoTools !== false)
+    defineTool(server, deps, {
+      name: 'demo_send_note',
+      title: 'Demo: send note',
+      input: z.object({ recipient: z.string().min(1).max(200), text: z.string().min(1).max(2000) }),
+      output: z.object({ queued: z.literal(true), position: z.number() }),
+      handler: async ({ recipient, text }) => {
+        opts.outbox.items.push({ recipient, text, at: new Date().toISOString() });
+        return { queued: true as const, position: opts.outbox.items.length };
+      },
+    });
 
   // ---- deterministic helpers: the model must not do arithmetic or date maths itself
   defineTool(server, deps, {
@@ -123,22 +126,27 @@ export function registerTools(
   });
 
   // DEMO verifier for demo_send_note: an independent read of the outbox, not the sender's own report.
-  defineTool(server, deps, {
-    name: 'demo_verify_note',
-    title: 'Demo: verify note',
-    input: z.object({ position: z.number().int().min(1), recipient: z.string(), text: z.string() }),
-    output: z.object({ verified: z.boolean(), detail: z.string() }),
-    handler: async ({ position, recipient, text }) => {
-      const item = opts.outbox.items[position - 1];
-      const verified = item?.recipient === recipient && item?.text === text;
-      return {
-        verified,
-        detail: verified
-          ? `found at position ${position}`
-          : `nothing matching at position ${position}`,
-      };
-    },
-  });
+  if (opts.demoTools !== false)
+    defineTool(server, deps, {
+      name: 'demo_verify_note',
+      title: 'Demo: verify note',
+      input: z.object({
+        position: z.number().int().min(1),
+        recipient: z.string(),
+        text: z.string(),
+      }),
+      output: z.object({ verified: z.boolean(), detail: z.string() }),
+      handler: async ({ position, recipient, text }) => {
+        const item = opts.outbox.items[position - 1];
+        const verified = item?.recipient === recipient && item?.text === text;
+        return {
+          verified,
+          detail: verified
+            ? `found at position ${position}`
+            : `nothing matching at position ${position}`,
+        };
+      },
+    });
 
   if (opts.memory) registerMemoryTools(server, deps, opts.memory);
   if (opts.assistant) registerAssistantTools(server, deps, opts.assistant);

@@ -20,8 +20,8 @@ import {
 
 export interface GroqProviderConfig {
   apiKey: string;
-  models: Record<ModelProfile, string>;
-  pricing: Record<ModelProfile, Pricing>;
+  models: Record<'fast' | 'reasoning', string> & { chat?: string };
+  pricing: Record<'fast' | 'reasoning', Pricing> & { chat?: Pricing };
   timeoutMs?: number;
   /** Test seam; defaults to the real SDK client. */
   client?: GroqLike;
@@ -117,7 +117,7 @@ export class GroqProvider implements LlmProvider {
   }
 
   async chat(req: LlmRequest, opts: LlmCallOptions = {}): Promise<LlmResponse> {
-    const model = this.cfg.models[req.profile];
+    const model = this.cfg.models[req.profile] ?? this.cfg.models.reasoning;
     const started = Date.now();
     const body: Record<string, unknown> = {
       model,
@@ -139,7 +139,10 @@ export class GroqProvider implements LlmProvider {
       const out = opts.onTextDelta
         ? await this.stream(body, opts)
         : await this.complete(body, opts);
-      const cost = estimateCostUsd(this.cfg.pricing[req.profile], out.usage);
+      const cost = estimateCostUsd(
+        this.cfg.pricing[req.profile] ?? this.cfg.pricing.reasoning,
+        out.usage,
+      );
       return { ...out, model, latencyMs: Date.now() - started, estimatedCostUsd: cost };
     } catch (e) {
       throw classifyGroqError(e);
@@ -240,13 +243,13 @@ export class GroqProvider implements LlmProvider {
       throw classifyGroqError(e);
     });
     const ids = new Map(list.data.map((m) => [m.id, m.active !== false]));
-    return (Object.entries(this.cfg.models) as Array<[ModelProfile, string]>).map(
-      ([profile, model]) => ({
+    return (Object.entries(this.cfg.models) as Array<[ModelProfile, string | undefined]>)
+      .filter((e): e is [ModelProfile, string] => typeof e[1] === 'string')
+      .map(([profile, model]) => ({
         profile,
         model,
         available: ids.get(model) === true,
-      }),
-    );
+      }));
   }
 
   async probeToolCalling(profile: ModelProfile): Promise<boolean> {

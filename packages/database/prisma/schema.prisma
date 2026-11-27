@@ -774,6 +774,8 @@ model ChannelOutbound {
   attachmentId      String?        @db.Uuid
   asVoice           Boolean        @default(false)
   replyToId         String?
+  /// Phone number (digits) of a third party this message is for. Null = the owner's own chat.
+  recipient         String?
   status            OutboundStatus @default(PENDING)
   attempts          Int            @default(0)
   availableAt       DateTime       @default(now()) @db.Timestamptz(3)

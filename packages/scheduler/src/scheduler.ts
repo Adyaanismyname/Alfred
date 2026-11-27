@@ -110,7 +110,7 @@ export class Scheduler {
         kind: 'followup.responsibility',
         dedupeKey: `resp:${r.id}:${r.followUpCount}`,
         title: overdue ? 'Overdue' : 'Reminder',
-        body: `${r.title}${when}${r.details ? `\n${r.details}` : ''}\nReply "done" to mark it complete, or tell me when to remind you again.`,
+        body: `${r.title}${when}${r.details ? `\n${r.details}` : ''}\nTell me when it's done, or when you want another nudge.`,
         urgent: overdue,
         data: { responsibilityId: r.id },
       });
