@@ -71,9 +71,9 @@ export function describeApproval(a: ApprovalView, now = new Date()): string {
   const mins = Math.max(1, Math.round((a.expiresAt.getTime() - now.getTime()) / 60_000));
   const left = mins >= 120 ? `${Math.round(mins / 60)} hours` : `${mins} minutes`;
   return [
-    `I need your OK before I do this: *${a.tool.replace(/_/g, ' ')}*${a.account && a.account !== 'none' ? ` (${a.account})` : ''}`,
+    `Quick check before I go ahead: *${a.tool.replace(/_/g, ' ')}*${a.account && a.account !== 'none' ? ` (${a.account})` : ''}`,
     ...lines,
     ...(a.preview ? [`   preview: ${clip(show(a.preview), 300)}`] : []),
-    `Reply "yes" to go ahead or "no" to cancel. This request expires in ${left}.`,
+    `Just say yes to go ahead or no to cancel. (This expires in ${left}.)`,
   ].join('\n');
 }

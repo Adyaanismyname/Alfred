@@ -165,6 +165,6 @@ describe('approval prompts are built from the real arguments', () => {
     expect(t).toContain('to: bob@y.com');
     expect(t).toContain('subject: Hi');
     expect(t).toContain('3 hours');
-    expect(t).toMatch(/Reply "yes"/);
+    expect(t).toMatch(/say yes to go ahead/);
   });
 });

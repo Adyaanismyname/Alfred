@@ -141,4 +141,67 @@ export function renderAnswer(
   return lines.join('\n');
 }
 
+const human = (tool: string) => tool.replace(/_/g, ' ');
+const sentence = (s: string) => {
+  const t = s.trim();
+  return /[.!?…)"']$/.test(t) ? t : `${t}.`;
+};
+
+/**
+ * The same validated structure, written the way a person texts. Nothing is dropped that matters for honesty:
+ * unverified actions, failed tools, stale data, assumptions and unknowns are all still said, in plain words. Only the
+ * machinery goes: no headings, no evidence ids, no source list (the run records them for audit).
+ */
+export function renderChat(
+  a: Pick<StructuredAnswer, 'answer'> & Partial<StructuredAnswer>,
+  ledger: EvidenceLedger,
+  o: { note?: string } = {},
+): string {
+  const blocks: string[] = [a.answer.trim()];
+  if (a.facts?.length) {
+    const lines = a.facts.map((f) => {
+      const stale = f.evidence.some((id) => ledger.get(id)?.stale);
+      return `${f.claim.trim()}${stale ? ' (this data may be out of date)' : ''}`;
+    });
+    blocks.push(lines.length === 1 ? sentence(lines[0]!) : lines.map((l) => `- ${l}`).join('\n'));
+  }
+  if (a.assumptions?.length)
+    blocks.push(
+      `I'm assuming ${a.assumptions.map((x) => x.trim().replace(/[.!]$/, '')).join('; ')}.`,
+    );
+  if (a.suggestions?.length)
+    blocks.push(
+      a.suggestions.length === 1
+        ? `Suggestion: ${sentence(a.suggestions[0]!)}`
+        : `Suggestions:\n${a.suggestions.map((x) => `- ${x.trim()}`).join('\n')}`,
+    );
+  if (a.unknown?.length)
+    blocks.push(
+      a.unknown.length === 1
+        ? `I couldn't find out: ${sentence(a.unknown[0]!)}`
+        : `Couldn't find out:\n${a.unknown.map((x) => `- ${x.trim()}`).join('\n')}`,
+    );
+  blocks.push(...chatFootnotes(ledger, o.note));
+  return blocks.join('\n\n');
+}
+
+/** What must be said regardless of what the model wrote: action outcomes and tool failures. */
+export function chatFootnotes(ledger: EvidenceLedger, note?: string): string[] {
+  const out: string[] = [];
+  if (note) out.push(note);
+  for (const e of ledger.sideEffects) {
+    if (!e.ok) out.push(`${human(e.tool)} didn't go through.`);
+    else if (e.verification.status === 'verified')
+      out.push(`${human(e.tool)}: done, and I checked that it worked.`);
+    else if (e.verification.status === 'failed')
+      out.push(`I ran ${human(e.tool)}, but when I checked, it doesn't look like it worked.`);
+    else out.push(`I ran ${human(e.tool)}, but I couldn't confirm it actually went through.`);
+  }
+  for (const e of ledger.failures)
+    out.push(
+      `Heads up: ${human(e.tool)} ${OUTCOME_WORDS[e.failure ?? ''] ?? 'failed'}, so some information may be missing.`,
+    );
+  return out;
+}
+
 export type { Evidence };
