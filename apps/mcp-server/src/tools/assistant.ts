@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { PrismaClient } from '@alfred/database';
 import {
   BRIEFING_DAYS,
+  plannedReminders,
   ResponsibilityError,
   ResponsibilityService,
   upsertBriefing,
@@ -14,6 +15,8 @@ import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
 export interface AssistantToolDeps {
   prisma: PrismaClient;
   timezone: string;
+  /** Enables whatsapp_send_message (messaging people other than the owner). Off unless explicitly allowed. */
+  thirdParty?: { dailyLimit: number };
 }
 
 const MAX_ARTIFACT_BYTES = 512 * 1024;
@@ -97,6 +100,9 @@ export function registerAssistantTools(
     output: z.object({
       created: z.boolean(),
       responsibility: respShape,
+      /** The exact times of the reminders that will be sent before it is due. Tell the owner only these. */
+      reminderPlan: z.array(z.string()),
+      afterDue: z.string(),
     }),
     handler: async ({ title, details, due, reminders }, ctx) => {
       try {
@@ -107,7 +113,19 @@ export function registerAssistantTools(
           mode: reminders,
           source: ctx.correlationId ? 'LLM_FROM_USER_REQUEST' : 'USER_STATED',
         });
-        return { created, responsibility: view(row) };
+        const plan = plannedReminders(
+          { dueAt: row.dueAt, mode: row.followUpMode as 'standard' | 'at_due' | 'none' },
+          new Date(),
+        );
+        return {
+          created,
+          responsibility: view(row),
+          reminderPlan: plan.map((d) => formatLocal(d, tz)),
+          afterDue:
+            row.dueAt && row.followUpMode !== 'none'
+              ? "If it is still open after the due time, I keep nudging (after 4 hours, then daily, then less often) until it's done."
+              : 'No further reminders are scheduled.',
+        };
       } catch (e) {
         if (e instanceof ResponsibilityError) throw new ToolInputError(e.message);
         throw e;
@@ -377,6 +395,93 @@ export function registerAssistantTools(
       return row;
     },
   });
+
+  // ---- messaging someone else (opt-in; always approved by the owner, always verified afterwards)
+  if (a.thirdParty) {
+    const limit = a.thirdParty.dailyLimit;
+    defineTool(server, deps, {
+      name: 'whatsapp_send_message',
+      title: 'Send a WhatsApp message to someone else',
+      input: z.object({
+        to: z
+          .string()
+          .min(7)
+          .max(25)
+          .describe('full phone number with country code, e.g. +923001234567'),
+        text: z.string().min(1).max(1500),
+      }),
+      output: z.object({
+        outboundId: z.string(),
+        to: z.string(),
+        status: z.enum(['sent', 'queued']),
+      }),
+      handler: async ({ to, text }, ctx) => {
+        const digits = to.replace(/[\s\-().+]/g, '');
+        if (!/^\d{7,15}$/.test(digits))
+          throw new ToolInputError(
+            '"to" must be a full phone number with country code, e.g. +923001234567',
+          );
+        const link = await a.prisma.setting.findUnique({ where: { key: 'whatsapp.link' } });
+        if ((link?.value as { state?: string } | null)?.state !== 'ready')
+          throw new ToolInputError('WhatsApp is not connected right now, so nothing was sent');
+        const today = await a.prisma.channelOutbound.count({
+          where: { recipient: { not: null }, createdAt: { gt: new Date(Date.now() - 86_400_000) } },
+        });
+        if (today >= limit)
+          throw new ToolInputError(
+            `daily limit of ${limit} messages to other people reached; try again tomorrow`,
+          );
+        const key = `msg:${ctx.correlationId ?? randomUUID()}:${createHash('sha256').update(`${digits}\n${text}`).digest('hex').slice(0, 16)}`;
+        await a.prisma.channelOutbound.createMany({
+          data: [
+            {
+              dedupeKey: key,
+              kind: 'message',
+              refType: 'recipient',
+              refId: digits,
+              recipient: digits,
+              text,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        const row = await a.prisma.channelOutbound.findUniqueOrThrow({ where: { dedupeKey: key } });
+        // The gateway sends it within a couple of seconds; wait briefly so the result can say what really happened.
+        for (let i = 0; i < 50; i++) {
+          const r = await a.prisma.channelOutbound.findUniqueOrThrow({ where: { id: row.id } });
+          if (r.status === 'SENT')
+            return { outboundId: r.id, to: `+${digits}`, status: 'sent' as const };
+          if (r.status === 'FAILED')
+            throw new ToolInputError(
+              `WhatsApp could not send it (${r.lastError ?? 'unknown error'})`,
+            );
+          await new Promise((res) => setTimeout(res, 500));
+        }
+        return { outboundId: row.id, to: `+${digits}`, status: 'queued' as const };
+      },
+    });
+    defineTool(server, deps, {
+      name: 'whatsapp_verify_sent',
+      title: 'Verify a WhatsApp message was handed over',
+      input: z.object({ outboundId: z.string().uuid() }),
+      output: z.object({ verified: z.boolean(), detail: z.string() }),
+      handler: async ({ outboundId }) => {
+        const r = await a.prisma.channelOutbound.findUnique({
+          where: { id: outboundId },
+          select: { status: true, sentAt: true },
+        });
+        const verified = r?.status === 'SENT';
+        return {
+          verified,
+          detail: !r
+            ? 'no such message'
+            : verified
+              ? 'WhatsApp accepted it (handed over; this does not show whether the person has read it)'
+              : `not sent yet (status ${r.status.toLowerCase()})`,
+        };
+      },
+    });
+  }
 
   defineTool(server, deps, {
     name: 'artifact_send',

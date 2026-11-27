@@ -22,6 +22,7 @@ import { DefaultPermissionEngine, defaultRegistry } from '@alfred/permissions';
 import {
   AGENT_RUN_TASK,
   ApprovalService,
+  CHAT_PERSONA,
   CHAT_STYLE,
   createAgentRunHandler,
   createTaskQueue,
@@ -57,9 +58,27 @@ async function main() {
   const prisma = createPrisma(env.DATABASE_URL);
 
   // --- LLM: models come from env only. Refuse to start with models Groq doesn't list.
+  // `chat` (live conversation) is a separate profile. Unset, or the same model as `reasoning`, it simply shares
+  // that model and its prices; a different model needs its own prices so spend limits stay meaningful.
+  const chatModel =
+    env.GROQ_MODEL_CHAT && env.GROQ_MODEL_CHAT !== env.GROQ_MODEL_REASONING
+      ? env.GROQ_MODEL_CHAT
+      : undefined;
+  if (
+    chatModel &&
+    (env.GROQ_PRICE_CHAT_INPUT_PER_MTOK === undefined ||
+      env.GROQ_PRICE_CHAT_OUTPUT_PER_MTOK === undefined)
+  )
+    throw new Error(
+      'GROQ_MODEL_CHAT is a different model from GROQ_MODEL_REASONING, so GROQ_PRICE_CHAT_INPUT_PER_MTOK and GROQ_PRICE_CHAT_OUTPUT_PER_MTOK are required',
+    );
   const groq = new GroqProvider({
     apiKey: env.GROQ_API_KEY,
-    models: { fast: env.GROQ_MODEL_FAST, reasoning: env.GROQ_MODEL_REASONING },
+    models: {
+      fast: env.GROQ_MODEL_FAST,
+      reasoning: env.GROQ_MODEL_REASONING,
+      ...(chatModel ? { chat: chatModel } : {}),
+    },
     pricing: {
       fast: {
         inputPerMTokUsd: env.GROQ_PRICE_FAST_INPUT_PER_MTOK,
@@ -69,6 +88,14 @@ async function main() {
         inputPerMTokUsd: env.GROQ_PRICE_REASONING_INPUT_PER_MTOK,
         outputPerMTokUsd: env.GROQ_PRICE_REASONING_OUTPUT_PER_MTOK,
       },
+      ...(chatModel
+        ? {
+            chat: {
+              inputPerMTokUsd: env.GROQ_PRICE_CHAT_INPUT_PER_MTOK!,
+              outputPerMTokUsd: env.GROQ_PRICE_CHAT_OUTPUT_PER_MTOK!,
+            },
+          }
+        : {}),
     },
     timeoutMs: env.GROQ_REQUEST_TIMEOUT_MS,
   });
@@ -113,6 +140,7 @@ async function main() {
       conversations: new ConversationService(prisma),
       memories: new MemoryService(prisma, { onWarn: (m, c) => log.warn(c, m) }),
       timezone: env.USER_TIMEZONE,
+      persona: CHAT_PERSONA,
       styleNote: CHAT_STYLE,
       log,
     }),

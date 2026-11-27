@@ -141,6 +141,27 @@ export function renderAnswer(
   return lines.join('\n');
 }
 
+const STOP = new Set(
+  "the and for that this with from have has are was were you your will its it's not but can all any into than then they them their about what when where which would could should been being also just very".split(
+    ' ',
+  ),
+);
+const tokens = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s:]/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !STOP.has(w));
+/** True when the headline already says (nearly) everything this fact says. */
+export function covers(answer: string, claim: string): boolean {
+  // 5-letter stems, so "reminder"/"remind" and "cancel"/"cancelling" count as the same word
+  const stem = (w: string) => w.slice(0, 5);
+  const want = tokens(claim).map(stem);
+  if (want.length === 0) return true;
+  const have = new Set(tokens(answer).map(stem));
+  return want.filter((w) => have.has(w)).length / want.length >= 0.7;
+}
+
 const human = (tool: string) => tool.replace(/_/g, ' ');
 const sentence = (s: string) => {
   const t = s.trim();
@@ -158,8 +179,10 @@ export function renderChat(
   o: { note?: string } = {},
 ): string {
   const blocks: string[] = [a.answer.trim()];
-  if (a.facts?.length) {
-    const lines = a.facts.map((f) => {
+  // Facts the headline already says are not repeated (they were still checked against their evidence).
+  const extra = (a.facts ?? []).filter((f) => !covers(a.answer, f.claim));
+  if (extra.length) {
+    const lines = extra.map((f) => {
       const stale = f.evidence.some((id) => ledger.get(id)?.stale);
       return `${f.claim.trim()}${stale ? ' (this data may be out of date)' : ''}`;
     });
@@ -191,8 +214,8 @@ export function chatFootnotes(ledger: EvidenceLedger, note?: string): string[] {
   if (note) out.push(note);
   for (const e of ledger.sideEffects) {
     if (!e.ok) out.push(`${human(e.tool)} didn't go through.`);
-    else if (e.verification.status === 'verified')
-      out.push(`${human(e.tool)}: done, and I checked that it worked.`);
+    // a verified action needs no footnote: saying it happened is already allowed, and nothing is left to caveat
+    else if (e.verification.status === 'verified') continue;
     else if (e.verification.status === 'failed')
       out.push(`I ran ${human(e.tool)}, but when I checked, it doesn't look like it worked.`);
     else out.push(`I ran ${human(e.tool)}, but I couldn't confirm it actually went through.`);

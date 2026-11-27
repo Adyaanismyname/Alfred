@@ -144,14 +144,19 @@ const UNKNOWN_OUTCOME_PAYLOAD = {
     'The action may or may not have been performed. Do NOT retry it. The outcome is unknown and needs checking by the user.',
 };
 
-export function defaultSystemPrompt(timezone = 'Asia/Karachi', now = new Date()): string {
+export function defaultSystemPrompt(
+  timezone = 'Asia/Karachi',
+  now = new Date(),
+  persona?: string,
+): string {
   const local = new Intl.DateTimeFormat('en-GB', {
     dateStyle: 'full',
     timeStyle: 'short',
     timeZone: timezone,
   }).format(now);
   return [
-    "You are Alfred, the user's personal assistant. You are accurate before you are helpful.",
+    persona ??
+      "You are Alfred, the user's personal assistant. You are accurate before you are helpful.",
     `CURRENT_TIME: ${local} (${timezone})`,
     '',
     'HOW YOU WORK',

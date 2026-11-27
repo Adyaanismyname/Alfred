@@ -185,6 +185,8 @@ status.waiting_approval > approval.approved > status.queued > status.running > â
   worker itself refuses to start without them and names what is missing.
 - The test database is a separate `alfred_test`; the helper refuses any other name because it TRUNCATEs.
 - `agent-worker` is the only application container on a network with internet access.
+- Three model profiles: `fast` (background, summaries), `reasoning` (escalation, briefings) and `chat` (live WhatsApp
+  conversation, `GROQ_MODEL_CHAT`; unset = shares the reasoning model). A different chat model needs its own prices.
 
 ## Next
 

@@ -354,6 +354,8 @@ export class Inbox {
     const run = await this.d.runs.start({
       message,
       origin: 'whatsapp',
+      // live conversation uses the dedicated chat model
+      profile: 'chat',
       idempotencyKey: `wa:${key}`,
     });
     await this.markHandled(rows, run.runId);
@@ -392,9 +394,7 @@ export class Inbox {
     if (quoted.length) {
       targets = pending.filter((p) => quoted.some((q) => q.refId === p.id));
       if (targets.length === 0) {
-        await reply(
-          'That request is no longer waiting for an answer (it was already answered or has expired).',
-        );
+        await reply("That one's no longer waiting on you (already answered or timed out).");
         return true;
       }
     } else if (pending.length === 0) {
@@ -421,13 +421,19 @@ export class Inbox {
       try {
         await this.d.approvals.decide(a.id, decision, 'whatsapp');
         lines.push(
-          decision === 'approve' ? `Approved: ${label}. Doing it now.` : `Cancelled: ${label}.`,
+          decision === 'approve'
+            ? targets.length === 1
+              ? 'On it.'
+              : `On it: ${label}.`
+            : targets.length === 1
+              ? 'Okay, scrapped.'
+              : `Scrapped: ${label}.`,
         );
       } catch (e) {
         if (e instanceof ApprovalAlreadyDecidedError)
-          lines.push(`${label}: that was already answered.`);
+          lines.push(`${label}: you already answered that one.`);
         else if (e instanceof ApprovalExpiredError)
-          lines.push(`${label}: that request expired. Ask me again if you still want it.`);
+          lines.push(`${label}: that one timed out. Ask me again if you still want it.`);
         else if (e instanceof ApprovalNotFoundError)
           lines.push(`${label}: I can no longer find that request.`);
         else throw e;
@@ -442,7 +448,7 @@ export class Inbox {
     now: Date,
   ) {
     return [
-      `You have ${pending.length} requests waiting. Which one?`,
+      `I've got ${pending.length} things waiting on you. Which one?`,
       ...pending.map(
         (p, i) =>
           `${i + 1}. ${describeApproval({ ...p, preview: undefined }, now)
@@ -450,7 +456,7 @@ export class Inbox {
             .slice(0, 3)
             .join(' · ')}`,
       ),
-      'Reply for example "yes 1", "no 2" or "yes to all".',
+      'Just say something like "yes 1", "no 2" or "yes to all".',
     ].join('\n');
   }
 

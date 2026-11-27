@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PrismaClient } from '@alfred/database';
 import { createLogger } from '@alfred/observability';
 import { McpToolClient } from '@alfred/mcp-client';
+import { accountFor, defaultRegistry, issueGrant } from '@alfred/permissions';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { dbDescribe, resetDb, testPrisma } from '../helpers/db.js';
 
@@ -130,5 +131,146 @@ dbDescribe('assistant tools over MCP (responsibilities, briefings, files)', () =
     expect(((await call('attachment_list', { direction: 'IN' })).data as any).items).toHaveLength(
       1,
     );
+  });
+
+  it('does not offer the demo stubs or third-party messaging unless enabled', async () => {
+    const names = (await client.listTools()).map((t) => t.name);
+    expect(names).not.toContain('whatsapp_send_message');
+    // the server in this suite was created with default options; production disables demos via ENABLE_DEMO_TOOLS
+  });
+});
+
+dbDescribe('third-party messaging and demo gating', () => {
+  let prisma: PrismaClient;
+  let srv: ReturnType<typeof createMcpHttpServer>;
+  let client: McpToolClient;
+  beforeAll(async () => {
+    prisma = testPrisma();
+    srv = createMcpHttpServer({
+      authToken: TOKEN,
+      approvalSecret: 'a'.repeat(40),
+      allowedHosts: ['127.0.0.1'],
+      defaultTimezone: 'Asia/Karachi',
+      log: createLogger({ service: 't', level: 'silent' }),
+      demoTools: false,
+      assistant: { prisma, timezone: 'Asia/Karachi', thirdParty: { dailyLimit: 2 } },
+    });
+    const port = await new Promise<number>((r) =>
+      srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),
+    );
+    client = new McpToolClient({
+      url: `http://127.0.0.1:${port}/mcp`,
+      token: TOKEN,
+      toolCacheMs: 0,
+    });
+  });
+  afterAll(async () => {
+    await client.close();
+    await srv.close();
+    await prisma.$disconnect();
+  });
+  beforeEach(async () => {
+    await resetDb(prisma);
+    await prisma.setting.create({ data: { key: 'whatsapp.link', value: { state: 'ready' } } });
+  });
+  const grantFor = (args: Record<string, unknown>) =>
+    issueGrant('a'.repeat(40), {
+      tool: 'whatsapp_send_message',
+      account: accountFor(defaultRegistry.require('whatsapp_send_message'), args),
+      args,
+      ttlMs: 60_000,
+    });
+  const send = (args: Record<string, unknown>, grant = true) =>
+    client.callTool({
+      name: 'whatsapp_send_message',
+      args,
+      grant: grant ? grantFor(args) : undefined,
+      correlationId: `run-${Math.random()}`,
+      timeoutMs: 20_000,
+    });
+
+  it('hides the demo stubs that pretend to act', async () => {
+    const names = (await client.listTools()).map((t) => t.name);
+    expect(names).not.toContain('demo_send_note');
+    expect(names).not.toContain('demo_verify_note');
+    expect(names).toContain('whatsapp_send_message');
+  });
+
+  it('refuses without an approval grant, and nothing is queued', async () => {
+    const r = await send({ to: '+923001112233', text: 'hi' }, false);
+    expect(r.isError).toBe(true);
+    expect(await prisma.channelOutbound.count()).toBe(0);
+  });
+
+  it('queues to that number, waits for the gateway, and the verifier confirms the handover', async () => {
+    const args = { to: '+92 300 1112233', text: 'send me the VPS details please' };
+    // stand-in for the gateway: marks the row sent shortly after it appears
+    const gateway = (async () => {
+      for (let i = 0; i < 40; i++) {
+        const row = await prisma.channelOutbound.findFirst({ where: { recipient: { not: null } } });
+        if (row)
+          return prisma.channelOutbound.update({
+            where: { id: row.id },
+            data: { status: 'SENT', sentAt: new Date(), providerMessageId: 'p1' },
+          });
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    })();
+    const r = await send(args);
+    await gateway;
+    expect(r.isError).toBe(false);
+    expect(r.data).toMatchObject({ status: 'sent', to: '+923001112233' });
+    const row = await prisma.channelOutbound.findFirstOrThrow();
+    expect(row).toMatchObject({
+      recipient: '923001112233',
+      text: 'send me the VPS details please',
+      kind: 'message',
+    });
+    const v = await client.callTool({
+      name: 'whatsapp_verify_sent',
+      args: { outboundId: row.id },
+      correlationId: 'v',
+      timeoutMs: 5000,
+    });
+    expect(v.data).toMatchObject({ verified: true });
+  });
+
+  it('an approval for one recipient or text cannot be reused for another', async () => {
+    const approved = { to: '+923001112233', text: 'hello' };
+    const r = await client.callTool({
+      name: 'whatsapp_send_message',
+      args: { to: '+923009998877', text: 'hello' },
+      grant: grantFor(approved),
+      correlationId: 'x',
+      timeoutMs: 5000,
+    });
+    expect(r.isError).toBe(true);
+    expect(await prisma.channelOutbound.count()).toBe(0);
+  });
+
+  it('refuses when WhatsApp is down, for a bad number, and past the daily limit', async () => {
+    await prisma.setting.update({
+      where: { key: 'whatsapp.link' },
+      data: { value: { state: 'failed' } },
+    });
+    expect((await send({ to: '+923001112233', text: 'hi' })).isError).toBe(true);
+    await prisma.setting.update({
+      where: { key: 'whatsapp.link' },
+      data: { value: { state: 'ready' } },
+    });
+    expect((await send({ to: 'not a number', text: 'hi' })).isError).toBe(true);
+    for (const i of [1, 2])
+      await prisma.channelOutbound.create({
+        data: {
+          dedupeKey: `old${i}`,
+          kind: 'message',
+          recipient: '923001112233',
+          text: 'x',
+          status: 'SENT',
+        },
+      });
+    const r = await send({ to: '+923001112233', text: 'one more' });
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.data)).toMatch(/daily limit/);
   });
 });

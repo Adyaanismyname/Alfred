@@ -66,6 +66,21 @@ only devices you recognise are listed.
 | Persistent login, automatic reconnection     | ✅ WAHA keeps the session; the adapter restarts a failed session, recreates a missing one, and reports a logged-out link. Baileys: sealed store + backoff reconnect (untested live)                                                                                       |
 | Owner-only, deduplication, reliable delivery | ✅ see 3                                                                                                                                                                                                                                                                  |
 
+### Messaging other people
+
+By default Alfred only ever messages **you**. To let it message someone else ("tell Ali I'll be late"), set
+`WHATSAPP_ALLOW_THIRD_PARTY=true`. Then:
+
+- every such message needs your explicit yes, shown the exact number and text, and an approval cannot be reused for a
+  different recipient or wording;
+- it needs the person's full phone number (from a saved contact or from you; Alfred must not guess one);
+- at most `WHATSAPP_THIRD_PARTY_DAILY_LIMIT` (default 10) a day, and only while WhatsApp is connected;
+- afterwards it is verified: "sent" means WhatsApp accepted it, not that the person read it;
+- **their replies are ignored** (only you can talk to Alfred). Alfred will not tell you when they answer.
+
+This is the riskiest thing the integration does: messaging people who have not written to you first is what
+WhatsApp's abuse systems look for, so keep it occasional and use the dedicated number.
+
 ## 3. How it is made safe
 
 ### 3.1 Owner-only

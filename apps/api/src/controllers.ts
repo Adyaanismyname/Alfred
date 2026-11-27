@@ -66,7 +66,7 @@ const TASK = {
 const StartRunBody = z.object({
   message: z.string().trim().min(1).max(8000),
   conversationId: uuid.optional(),
-  profile: z.enum(['fast', 'reasoning']).default('fast'),
+  profile: z.enum(['fast', 'reasoning', 'chat']).default('fast'),
 });
 
 @ApiTags('runs')

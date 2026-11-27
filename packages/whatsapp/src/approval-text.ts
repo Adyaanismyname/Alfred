@@ -48,6 +48,13 @@ export interface ApprovalView {
 }
 
 export function describeApproval(a: ApprovalView, now = new Date()): string {
+  const a0 = (a.args && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>;
+  if (
+    a.tool === 'whatsapp_send_message' &&
+    typeof a0.to === 'string' &&
+    typeof a0.text === 'string'
+  )
+    return `Want me to send this to ${a0.to}?\n\n"${clip(a0.text, 500)}"\n\nSay yes to send it or no to scrap it.`;
   const args = (a.args && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>;
   const keys = [
     ...FIELD_ORDER.filter((k) => k in args),

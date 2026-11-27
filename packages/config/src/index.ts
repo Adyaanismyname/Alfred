@@ -35,6 +35,11 @@ export const mcpServerEnv = z.object({
   MCP_PORT: num(3100),
   DATABASE_URL: z.string().min(1),
   MCP_AUTH_TOKEN: z.string().min(32, 'MCP_AUTH_TOKEN must be >= 32 chars'),
+  /** Test stubs (demo_send_note...). Never enable on a real deployment: they pretend to act. */
+  ENABLE_DEMO_TOOLS: bool.default(false),
+  /** Let Alfred message OTHER people on WhatsApp (always with your approval). Raises the account risk: see docs/WHATSAPP.md. */
+  WHATSAPP_ALLOW_THIRD_PARTY: bool.default(false),
+  WHATSAPP_THIRD_PARTY_DAILY_LIMIT: num(10),
   /** Secret shared with the backend to verify approval grants. */
   APPROVAL_SIGNING_SECRET: z.string().min(32, 'APPROVAL_SIGNING_SECRET must be >= 32 chars'),
   /** Comma-separated Host headers accepted by the MCP server (DNS-rebinding guard). */
@@ -75,6 +80,10 @@ export const groqEnv = z.object({
   /** No default model on purpose: models get retired. Set both explicitly. */
   GROQ_MODEL_FAST: z.string().min(1),
   GROQ_MODEL_REASONING: z.string().min(1),
+  /** The model for live conversation with the owner. Unset = use GROQ_MODEL_REASONING. */
+  GROQ_MODEL_CHAT: z.string().min(1).optional(),
+  GROQ_PRICE_CHAT_INPUT_PER_MTOK: z.coerce.number().min(0).optional(),
+  GROQ_PRICE_CHAT_OUTPUT_PER_MTOK: z.coerce.number().min(0).optional(),
   /** USD per 1M tokens for each profile; required so spend limits are meaningful. */
   GROQ_PRICE_FAST_INPUT_PER_MTOK: z.coerce.number().min(0),
   GROQ_PRICE_FAST_OUTPUT_PER_MTOK: z.coerce.number().min(0),

@@ -188,6 +188,18 @@ export const utilityDefs: ToolDef[] = [
     'briefing_schedule',
     'Schedule a recurring briefing (morning, evening or weekly) delivered on WhatsApp at a local time. The briefing text is fixed; you choose only the kind, time and days.',
   ),
+  approval(
+    'whatsapp_send_message',
+    "Send a WhatsApp message to someone ELSE (by phone number) on the owner's behalf. Always needs the owner's approval, shown the exact recipient and text. You need the person's phone number: check memory_search (kind CONTACT) or ask the owner; never guess one. Verified afterwards by whatsapp_verify_sent.",
+    {
+      accountArg: 'to',
+      verify: { tool: 'whatsapp_verify_sent', argsFrom: { outboundId: 'result.outboundId' } },
+    },
+  ),
+  read(
+    'whatsapp_verify_sent',
+    'Check that WhatsApp accepted a message sent with whatsapp_send_message. This confirms handover to WhatsApp, not that the person has read it.',
+  ),
   read('briefing_list', 'List scheduled briefings and when each runs next.'),
   internal('briefing_cancel', 'Stop a scheduled briefing.'),
   read('attachment_list', 'List files the owner sent and reports Alfred created.'),
