@@ -379,3 +379,64 @@ describe('routing and escalation', () => {
     expect(escalationReason({ ...base, answerRejections: 1 })).toMatch(/verification/);
   });
 });
+
+describe('chat rendering (how a person texts)', () => {
+  const ledger = () => {
+    const l = new EvidenceLedger();
+    l.add({
+      tool: 'gmail_send_draft',
+      toolCallId: 'c1',
+      retrievedAt: '2026-11-27T10:00:00.000Z',
+      ok: true,
+      sideEffect: true,
+      write: true,
+      verification: { status: 'unverified' },
+      stale: false,
+      data: {},
+    });
+    return l;
+  };
+  it('has no headings, evidence ids or source list, but still says what matters', async () => {
+    const { renderChat } = await import('./answer.js');
+    const l = ledger();
+    const text = renderChat(
+      {
+        answer: 'You have two things due.',
+        facts: [
+          { claim: 'Quiz 3 is due Friday', evidence: ['E1'] },
+          { claim: 'Lab report is due Monday', evidence: ['E1'] },
+        ],
+        assumptions: ['you mean this week'],
+        suggestions: ['Start with the quiz'],
+        unknown: ['the grade weights'],
+      },
+      l,
+    );
+    expect(text).not.toMatch(/\[E\d|Sources:|Verified:|Assumptions \(/);
+    expect(text).toContain('- Quiz 3 is due Friday');
+    expect(text).toContain("I'm assuming you mean this week.");
+    expect(text).toContain("I couldn't find out: the grade weights.");
+    expect(text).toContain(
+      "I ran gmail send draft, but I couldn't confirm it actually went through.",
+    );
+  });
+  it('never hides a tool failure', async () => {
+    const { renderChat } = await import('./answer.js');
+    const l = new EvidenceLedger();
+    l.add({
+      tool: 'lms_get_assignments',
+      toolCallId: 'c2',
+      retrievedAt: '2026-11-27T10:00:00.000Z',
+      ok: false,
+      failure: 'timeout',
+      sideEffect: false,
+      write: false,
+      verification: { status: 'not_required' },
+      stale: false,
+      data: null,
+    });
+    expect(renderChat({ answer: 'Nothing found.' }, l)).toContain(
+      'Heads up: lms get assignments timed out',
+    );
+  });
+});

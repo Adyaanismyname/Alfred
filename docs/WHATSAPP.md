@@ -133,7 +133,7 @@ Media is fetched only from WAHA's own file store (any other URL in a webhook is 
    Redeploy. Only the agent worker, gateway and WAHA have internet access; WAHA is on a private network with the gateway,
    and is reachable from the host only on `127.0.0.1:3301`.
 2. Link the number that Alfred will run on (the dedicated one): from your laptop
-   `ALFRED_URL=https://<your-alfred-domain> ALFRED_TOKEN=<API_OWNER_TOKEN> pnpm whatsapp:link`, then on that phone:
+   `pnpm whatsapp:link` (it asks for your `API_OWNER_TOKEN`; put your Alfred URL in a git-ignored file named `.alfred-url`, or set `ALFRED_URL`), then on that phone:
    WhatsApp > Settings > Linked devices > Link a device, and scan the QR code shown in your terminal. (Or tunnel to WAHA:
    `ssh -L 3301:127.0.0.1:3301 you@vps`.)
 3. From your own phone, message the dedicated number. If you run Alfred on your own number instead, set

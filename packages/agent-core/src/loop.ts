@@ -17,8 +17,10 @@ import {
 } from '@alfred/llm-provider';
 import {
   actionLines,
+  chatFootnotes,
   problemLines,
   renderAnswer,
+  renderChat,
   SUBMIT_ANSWER,
   SUBMIT_ANSWER_TOOL,
   type StructuredAnswer,
@@ -44,6 +46,8 @@ export interface ReliabilityOptions {
   maxRepairs?: number;
   /** Promote the 'fast' model to 'reasoning' on complex requests or repeated failure. */
   escalation?: boolean;
+  /** 'report': headings, evidence ids and a source list (default, used by the evaluation). 'chat': how a person texts. */
+  style?: 'report' | 'chat';
 }
 
 export interface AgentDeps {
@@ -734,7 +738,13 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     repairs: st.repairs,
     structured,
   });
+  const render = (a: StructuredAnswer, note?: string) =>
+    rel.style === 'chat' ? renderChat(a, ledger, { note }) : renderAnswer(a, ledger, { note });
   const footer = (text: string, note?: string) => {
+    if (rel.style === 'chat') {
+      const extra = chatFootnotes(ledger, note);
+      return extra.length ? `${text}\n\n${extra.join('\n')}` : text;
+    }
     const extra = [
       ...(note ? [note] : []),
       ...(actionLines(ledger).length
@@ -791,7 +801,7 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
       await respond({ accepted: true });
       return done({
         status: 'completed',
-        text: renderAnswer(a, ledger),
+        text: render(a),
         truncated: false,
         ...report(st.repairs === 0, a),
       });
@@ -825,7 +835,7 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     await respond({ accepted: true, note: 'reduced to verified statements' });
     return done({
       status: 'completed',
-      text: renderAnswer(safe, ledger),
+      text: render(safe),
       truncated: false,
       ...report(false, safe),
     });

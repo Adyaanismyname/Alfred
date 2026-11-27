@@ -13,3 +13,6 @@ infrastructure/nginx/webroot
 backups
 .deploy-previous
 eval-results
+
+# local, machine-specific (your Alfred URL)
+.alfred-url

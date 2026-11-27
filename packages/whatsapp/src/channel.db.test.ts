@@ -294,7 +294,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       await ch.settler.tick();
       await ch.settler.tick();
       await drain();
-      const prompts = tx.sent.filter((s) => s.text?.includes('I need your OK'));
+      const prompts = tx.sent.filter((s) => s.text?.includes('Quick check before I go ahead'));
       expect(prompts).toHaveLength(1);
       expect(prompts[0]!.text).toContain('to: bob@x.com');
       expect(
