@@ -27,6 +27,9 @@ const fakeFetch: typeof fetch = async (url, init) => {
     const file = (init!.body as FormData).get('file') as Blob;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes[0] === 0xff) return new Response('boom', { status: 500 });
+    // like the real API: the extension decides the format, so a bare name is a 400
+    if (!/\.(ogg|mp3|wav|m4a|webm|flac|opus|mp4)$/.test((file as File).name))
+      return new Response('bad', { status: 400 });
     return Response.json({ text: ' remind me to call mum tomorrow ' });
   }
   if (u.endsWith('/chat/completions'))

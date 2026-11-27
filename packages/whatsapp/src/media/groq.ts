@@ -17,6 +17,27 @@ export interface GroqMediaOptions {
 
 export class MediaError extends Error {}
 
+const AUDIO_EXT = /\.(flac|mp3|mp4|mpeg|mpga|m4a|ogg|opus|wav|webm)$/i;
+const EXT_BY_MIME: Record<string, string> = {
+  'audio/ogg': 'ogg',
+  'audio/opus': 'ogg',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'm4a',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/webm': 'webm',
+  'audio/flac': 'flac',
+};
+/** Groq decides the audio format from the file name's extension, so a name without one is rejected. */
+export function audioFilename(filename: string, mimetype: string): string {
+  if (AUDIO_EXT.test(filename)) return filename;
+  const ext = EXT_BY_MIME[mimetype.split(';')[0]!.trim().toLowerCase()] ?? 'ogg';
+  return `${filename.replace(/\.[^./]+$/, '')}.${ext}`;
+}
+
 export class GroqMedia {
   private readonly base: string;
   private readonly f: typeof fetch;
@@ -57,7 +78,7 @@ export class GroqMedia {
     form.append(
       'file',
       new Blob([new Uint8Array(audio)], { type: mimetype.split(';')[0] }),
-      filename,
+      audioFilename(filename, mimetype),
     );
     form.append('model', this.o.sttModel);
     form.append('response_format', 'json');
