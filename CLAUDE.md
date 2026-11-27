@@ -37,6 +37,13 @@ Update the status file at the end of every milestone.
 - Anything returned by the API must use explicit `select`s: approval grants/nonces are never exposed.
 - Don't throw inside a Prisma `$transaction` after writing something you want to keep (it rolls back).
 
+- Reliability is architecture (`docs/RELIABILITY.md`): never loosen `grounding.ts` or the answer flow to make a
+  model "pass". Run `pnpm test` (the 60-task oracle must stay at 100%) and, with a key, `pnpm eval`.
+- Tool contracts: structured output with a declared `outputSchema`, and every instant returned in UTC AND local time
+  (`<name>Local`). External-action tools need a `verify` policy + verifier tool.
+- When editing files with a script, assert that every replacement matched: prettier reflows code and a silent
+  no-op replace has bitten this repo several times.
+
 ## Gotchas learned
 
 - Node 23 breaks Prisma's preinstall; use Node 22.12+/24.

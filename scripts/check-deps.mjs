@@ -38,6 +38,10 @@ const walk = (dir) =>
         : [];
   });
 
+// Words like "from 'fast'" inside comments are not imports.
+const stripComments = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+
 let bad = 0;
 for (const group of ['apps', 'packages']) {
   for (const name of readdirSync(group)) {
@@ -50,7 +54,7 @@ for (const group of ['apps', 'packages']) {
       meta.name,
     ]);
     for (const file of walk(join(group, name, 'src'))) {
-      for (const m of readFileSync(file, 'utf8').matchAll(
+      for (const m of stripComments(readFileSync(file, 'utf8')).matchAll(
         /(?:from|import)\s+['"]([^'".][^'"]*)['"]/g,
       )) {
         const spec = m[1];

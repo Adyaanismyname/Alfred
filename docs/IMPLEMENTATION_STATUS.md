@@ -17,6 +17,33 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | Dashboard completion                                         | ⬜                               |
 | 8   | Hardening, recovery testing, final verification              | ⬜                               |
 
+## Reliability and hallucination mitigation (added; details in [RELIABILITY.md](./RELIABILITY.md))
+
+Built into the agent loop (`packages/agent-core`), so it applies to every run in the worker:
+
+- Structured answers via `submit_answer` (facts with evidence ids, assumptions, suggestions, unknown) rendered by code.
+- Evidence ledger (id, tool, call id, UTC retrieval time, stale flag) rebuilt from persisted messages, so it survives approval pauses.
+- Deterministic checks: schema validation of tool arguments and outputs; every figure, name, address and ID in a fact
+  must appear in its cited evidence; no claims about email/academic/calendar/coding data without a related successful
+  tool call; no "I sent it" without a verified action; tool failures always appended to the answer by code.
+- Independent action verification (`verify` policy + verifier tools) for send-mail, create-event and the demo note.
+- 20B -> 120B escalation on complexity and on repeated failure, persisted on the run.
+- New deterministic tools: `util_calculate` (exact arithmetic, no eval) and `util_date_math` (DST-correct), shared via `packages/toolkit`.
+- `packages/evals`: 60 tasks (11 adversarial), simulated user world with fault injection, code-based scoring, 5 configurations,
+  report as JSON + Markdown, `pnpm eval`.
+
+Verified by execution: the oracle scores 100% on all 60 tasks through the full harness (CI); a hallucinating scripted
+model reaches the user 100% of the time without the harness and 0% with it; unauthorized-action tests; schema,
+grounding, verification, escalation and failure-disclosure unit and loop tests.
+
+**Not verified: how GPT-OSS-20B and 120B actually score.** No live evaluation has been run (no key was available to me).
+Run `pnpm eval` with your Groq key; the first results are the real baseline. Expect to tune the heuristics from them
+(false rejections of correct answers cost extra model calls). Also unverified: that these models follow the
+`submit_answer` protocol reliably (a failure shows up as repairs and escalations in the report).
+
+Two contract rules this introduced for Milestone 4's tools: declare an `outputSchema`, and return every instant in UTC
+**and** local time.
+
 ## In progress: Milestones 4 and 6 (committed mid-way; nothing here is wired into the running services yet)
 
 **Plan change:** the chat channel is now **WhatsApp**, not Telegram, and Milestones 4 and 6 come first.

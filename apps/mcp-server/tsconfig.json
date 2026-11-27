@@ -9,6 +9,7 @@
     { "path": "../../packages/database" },
     { "path": "../../packages/memory" },
     { "path": "../../packages/observability" },
-    { "path": "../../packages/permissions" }
+    { "path": "../../packages/permissions" },
+    { "path": "../../packages/toolkit" }
   ]
 }

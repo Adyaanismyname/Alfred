@@ -84,12 +84,15 @@ dbDescribe('task engine (real Postgres)', () => {
       const add = vi.fn().mockRejectedValueOnce(new Error('ECONNREFUSED redis'));
       const d = new OutboxDispatcher(prisma, { add } as never);
 
+      const beforeTick = Date.now();
       expect(await d.tick()).toBe(0);
       let ev = await prisma.outboxEvent.findFirstOrThrow();
       expect(ev.dispatchedAt).toBeNull();
       expect(ev.attempts).toBe(1);
       expect(ev.lastError).toMatch(/ECONNREFUSED/);
-      expect(ev.availableAt.getTime()).toBeGreaterThan(Date.now()); // backing off
+      // backing off: scheduled ~1s after the failed attempt (asserted against the time BEFORE the attempt,
+      // so a slow machine cannot make the test race the clock)
+      expect(ev.availableAt.getTime()).toBeGreaterThanOrEqual(beforeTick + 900);
       expect(await d.tick()).toBe(0); // not due yet: nothing attempted
       expect(add).toHaveBeenCalledTimes(1);
 

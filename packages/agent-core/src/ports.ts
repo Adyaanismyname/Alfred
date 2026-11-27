@@ -6,6 +6,8 @@ export interface GatewayTool {
   description?: string;
   /** JSON Schema (type: "object"). */
   inputSchema: Record<string, unknown>;
+  /** Declared shape of the structured result. When present, results are validated against it. */
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface ToolCallRequest {

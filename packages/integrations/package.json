@@ -15,6 +15,7 @@
   "dependencies": {
     "@alfred/contracts": "workspace:*",
     "@alfred/database": "workspace:*",
+    "@alfred/toolkit": "workspace:*",
     "@googleapis/calendar": "20.2.0",
     "@googleapis/gmail": "22.1.0",
     "cheerio": "1.2.0",

@@ -36,6 +36,12 @@ export const ToolPolicy = z.object({
   accountArg: z.string().optional(),
   /** Read-only tool (same arguments) whose result is shown to the user as the approval preview. */
   previewTool: z.string().optional(),
+  /**
+   * Independent check run after this tool succeeds, BEFORE the agent may report success. The verifier is a
+   * read-only tool that must return `{ verified: boolean }`. `argsFrom` maps its argument names to values taken
+   * from this call: `args.<name>` or `result.<name>`.
+   */
+  verify: z.object({ tool: z.string(), argsFrom: z.record(z.string(), z.string()) }).optional(),
   timeoutMs: z.number().int().positive(),
   retry: z.object({ maxAttempts: z.number().int().min(1), backoffMs: z.number().int().min(0) }),
   idempotency: z.enum(['naturally_idempotent', 'key_required', 'not_idempotent']),
@@ -111,7 +117,22 @@ export type AgentEvent =
       ok: boolean;
       outcome: ToolOutcome;
     }
+  | { type: 'model.escalated'; runId: string; from: string; to: string; reason: string }
+  | {
+      type: 'answer.checked';
+      runId: string;
+      ok: boolean;
+      violations: string[];
+      repairAttempt: number;
+    }
   | { type: 'run.finished'; runId: string; status: string; detail?: string };
 
 export type ToolOutcome =
-  'ok' | 'tool_error' | 'timeout' | 'unknown_outcome' | 'blocked' | 'invalid_arguments';
+  | 'ok'
+  | 'tool_error'
+  | 'timeout'
+  | 'unknown_outcome'
+  | 'blocked'
+  | 'invalid_arguments'
+  /** The tool returned data that does not match its declared output schema; the data is discarded. */
+  | 'invalid_output';
