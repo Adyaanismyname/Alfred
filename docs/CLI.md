@@ -135,7 +135,7 @@ Then:
 
 The agent loop, tools, registry and approvals need no changes.
 
-## Measured (`BENCH=1 npx vitest run tests/bench/cli-discovery.test.ts`)
+## Measured (`pnpm bench tests/bench/cli-discovery.bench.ts`)
 
 These numbers use gh 2.104.0's real documentation plus realistic decoy commands from other CLIs sharing words like
 "list", "logs", "run", "review", with a scripted model. Retrieval used 15 natural-language queries, such as "why did

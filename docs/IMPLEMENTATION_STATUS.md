@@ -29,7 +29,7 @@ GitHub token or a real model.**
   checked twice. Compose profile `cli`.
 - Tests: parsers on real fixtures, validation and bypass attempts, a sandbox (env, timeout, output cap, redaction),
   the runner (fake and real gh), 10 DB/MCP/agent tests (multi-step CI investigation, untrusted output, approvals,
-  context independent of registry size). Benchmark: `tests/bench/cli-discovery.test.ts`. Live scenarios G01–G02,
+  context independent of registry size). Benchmark: `tests/bench/cli-discovery.bench.ts`. Live scenarios G01–G02,
   H-G03–H-G04.
 
 ## Event-driven harness (2026-11-28; see [EVENTS.md](./EVENTS.md))
