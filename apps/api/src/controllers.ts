@@ -14,13 +14,14 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { OwnerGuard } from './auth.guard.js';
 import { SERVICES } from './tokens.js';
-import type { Services } from './services.js';
+import type { GoogleAdmin, Services } from './services.js';
 import { ZodPipe } from './zod.pipe.js';
 import {
   ApprovalAlreadyDecidedError,
@@ -596,5 +597,124 @@ export class DiagnosticsController {
       llmEvents: rows(events),
       recentLlmFailures: rows(recentFailures),
     };
+  }
+}
+
+// ------------------------------------------------------------------ integrations
+const ConnectBody = z.object({
+  features: z
+    .array(
+      z.enum(['gmail_read', 'gmail_compose', 'gmail_modify', 'calendar_read', 'calendar_write']),
+    )
+    .min(1)
+    .default(['gmail_read', 'gmail_compose']),
+});
+
+const google = (s: Services): GoogleAdmin => {
+  if (!s.google)
+    throw new BadRequestException(
+      'Google is not configured: set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI and CREDENTIAL_ENCRYPTION_KEY',
+    );
+  return s.google;
+};
+
+@ApiTags('integrations')
+@ApiBearerAuth()
+@UseGuards(OwnerGuard)
+@Controller('v1/integrations')
+export class IntegrationsController {
+  constructor(@Inject(SERVICES) private readonly s: Services) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Connected accounts (no secrets)' })
+  async list() {
+    return {
+      accounts: await this.s.prisma.integrationAccount.findMany({
+        where: { status: { not: 'DISCONNECTED' } },
+        orderBy: { connectedAt: 'asc' },
+        select: {
+          id: true,
+          provider: true,
+          label: true,
+          status: true,
+          scopes: true,
+          authError: true,
+          connectedAt: true,
+        },
+      }),
+    };
+  }
+
+  @Post('google/connect')
+  @ApiOperation({
+    summary: 'Start connecting a Google account: open the returned url in a browser',
+  })
+  async connect(@Body(new ZodPipe(ConnectBody)) b: z.infer<typeof ConnectBody>) {
+    try {
+      const { url } = await google(this.s).start(b.features);
+      return { url, expiresInMinutes: 10 };
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
+      throw new BadRequestException(e instanceof Error ? e.message : 'could not start');
+    }
+  }
+
+  @Post(':id/disconnect')
+  @ApiOperation({ summary: 'Revoke access at Google and delete the stored tokens' })
+  async disconnect(@Param('id', new ZodPipe(uuid)) id: string) {
+    try {
+      return await google(this.s).disconnect(id);
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
+      throw new BadRequestException(e instanceof Error ? e.message : 'could not disconnect');
+    }
+  }
+}
+
+const CallbackQuery = z.object({
+  state: z.string().max(200).optional(),
+  code: z.string().max(4000).optional(),
+  error: z.string().max(200).optional(),
+});
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const page = (title: string, text: string) =>
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><body style="font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem"><h1 style="font-size:1.3rem">${esc(title)}</h1><p>${esc(text)}</p></body>`;
+
+/**
+ * Where Google sends the browser back. No owner token (a browser has none): the single-use, 10-minute `state` created
+ * by /connect is the proof, and the PKCE verifier never leaves the server.
+ */
+@ApiTags('integrations')
+@Controller('v1/integrations/google/callback')
+export class GoogleCallbackController {
+  constructor(@Inject(SERVICES) private readonly s: Services) {}
+
+  @Get()
+  async callback(
+    @Query(new ZodPipe(CallbackQuery)) q: z.infer<typeof CallbackQuery>,
+    @Res() res: { status(n: number): { type(t: string): { send(b: string): void } } },
+  ) {
+    const reply = (status: number, title: string, text: string) =>
+      res.status(status).type('html').send(page(title, text));
+    if (q.error || !q.state || !q.code)
+      return reply(
+        400,
+        'Not connected',
+        'Google did not grant access. Start again from Alfred if you want to connect.',
+      );
+    try {
+      const r = await google(this.s).complete(q.state, q.code);
+      return reply(
+        200,
+        'Connected',
+        `Alfred can now use ${r.label} (${r.features.join(', ').replace(/_/g, ' ')}). You can close this tab.`,
+      );
+    } catch {
+      return reply(
+        400,
+        'Not connected',
+        'This link is invalid, expired or was already used. Start again from Alfred.',
+      );
+    }
   }
 }

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { calculate, CalcError, dateMath, DateMathError, isValidTimezone } from '@alfred/toolkit';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
 import { registerAssistantTools, type AssistantToolDeps } from './assistant.js';
+import { registerGmailTools, type GmailToolDeps } from './gmail.js';
 import { registerMemoryTools, type MemoryToolDeps } from './memory.js';
 
 export interface DemoOutbox {
@@ -27,6 +28,8 @@ export function registerTools(
     outbox: DemoOutbox;
     memory?: MemoryToolDeps;
     assistant?: AssistantToolDeps;
+    /** Enables Gmail (needs Google OAuth configured). */
+    gmail?: GmailToolDeps;
     /** Register the demo stubs. Default true so tests keep working; production sets it from ENABLE_DEMO_TOOLS. */
     demoTools?: boolean;
   },
@@ -160,4 +163,5 @@ export function registerTools(
 
   if (opts.memory) registerMemoryTools(server, deps, opts.memory);
   if (opts.assistant) registerAssistantTools(server, deps, opts.assistant);
+  if (opts.gmail) registerGmailTools(server, deps, opts.gmail);
 }

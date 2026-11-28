@@ -19,6 +19,8 @@ export interface ChannelConfig {
   maxWaitMs?: number;
   voiceReplies?: 'off' | 'when_voice' | 'always';
   allowVoiceApproval?: boolean;
+  /** The owner's timezone, for times in approval requests. */
+  timezone?: string;
   /** Log the canonical id of rejected senders (setup aid: find your own LID). Off by default. */
   discovery?: boolean;
   /** Raise an alert if the link stays down this long. */
@@ -97,7 +99,12 @@ export class WhatsAppChannel {
       },
       inboxOpts,
     );
-    this.settler = new Settler(d.prisma, this.outbox, { voiceReplies: cfg.voiceReplies }, d.log);
+    this.settler = new Settler(
+      d.prisma,
+      this.outbox,
+      { voiceReplies: cfg.voiceReplies, timezone: cfg.timezone },
+      d.log,
+    );
   }
 
   async start(): Promise<void> {

@@ -17,6 +17,7 @@ import { ConversationService, MemoryService, OpenAiCompatibleEmbeddings } from '
 import { createLogger } from '@alfred/observability';
 import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
 import { AppModule } from './app.module.js';
+import { mcpGoogleAdmin } from './services.js';
 
 async function bootstrap() {
   const env = parseEnv(
@@ -57,6 +58,7 @@ async function bootstrap() {
     }),
     memories: new MemoryService(prisma, { embedder, onWarn: (m, c) => log.warn(c, m) }),
     conversations: new ConversationService(prisma),
+    google: mcpGoogleAdmin(env.MCP_SERVER_URL, env.MCP_AUTH_TOKEN),
   };
 
   const app = await NestFactory.create<NestExpressApplication>(

@@ -7,6 +7,7 @@
     { "path": "../../packages/config" },
     { "path": "../../packages/contracts" },
     { "path": "../../packages/database" },
+    { "path": "../../packages/integrations" },
     { "path": "../../packages/memory" },
     { "path": "../../packages/observability" },
     { "path": "../../packages/permissions" },

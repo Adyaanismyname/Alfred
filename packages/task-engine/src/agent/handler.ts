@@ -238,7 +238,11 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           return { status: 'succeeded', result: { runId } };
         }
         case 'waiting_approval': {
-          await d.approvals.createPending(runId, outcome.pending);
+          await d.approvals.createPending(
+            runId,
+            outcome.pending,
+            await previewsFor(d, outcome.pending, ctx.task.correlationId),
+          );
           await d.prisma.agentRun.update({ where: { id: runId }, data: base });
           return { status: 'waiting_approval' };
         }
@@ -326,6 +330,37 @@ async function buildInitialMessages(
     .filter(Boolean)
     .join('\n\n');
   return [{ role: 'system', content: system }, ...conv.messages];
+}
+
+/**
+ * What the owner sees before approving, fetched with the policy's preview tool (e.g. the draft an email send would
+ * send). Only read-only tools are ever called here, and a failed preview just leaves the prompt without one.
+ */
+async function previewsFor(
+  d: AgentHandlerDeps,
+  pending: Array<{ toolCallId: string; tool: string; args: Record<string, unknown> }>,
+  correlationId: string,
+): Promise<Map<string, unknown>> {
+  const out = new Map<string, unknown>();
+  await Promise.all(
+    pending.map(async (p) => {
+      const name = d.registry.get(p.tool)?.previewTool;
+      if (!name || !d.registry.get(name)?.readOnly) return;
+      try {
+        const r = await d.tools.callTool({
+          name,
+          args: p.args, // the preview tool takes a subset of the action's arguments; extras are ignored
+          correlationId,
+          signal: AbortSignal.timeout(15_000),
+          timeoutMs: 15_000,
+        });
+        if (!r.isError && r.data && typeof r.data === 'object') out.set(p.toolCallId, r.data);
+      } catch (e) {
+        d.log?.warn({ tool: name, err: String(e) }, 'approval preview failed');
+      }
+    }),
+  );
+  return out;
 }
 
 /** Compaction failure must never fail a run that already succeeded. */

@@ -167,6 +167,41 @@ describe('approval prompts are built from the real arguments', () => {
     expect(t).toContain('3 hours');
     expect(t).toMatch(/say yes to go ahead/);
   });
+
+  it('an email send or schedule shows the draft itself, in local time, and warns if it changed', () => {
+    const base = {
+      account: 'default',
+      preview: {
+        account: 'me@gmail.com',
+        to: ['bob@y.com'],
+        cc: [],
+        bcc: [],
+        subject: 'Lunch',
+        body: 'Free on Friday?',
+        contentHash: 'h1',
+      },
+      expiresAt: new Date(NOW + 3600_000),
+    };
+    const t = describeApproval(
+      {
+        ...base,
+        tool: 'gmail_schedule_draft',
+        args: { draftId: 'd1', contentHash: 'h1', sendAt: '2026-12-01T04:00:00Z' },
+      },
+      new Date(NOW),
+      'Asia/Karachi',
+    );
+    expect(t).toMatch(
+      /^Want me to send this email from me@gmail.com on Tuesday, 1 December 2026 at 09:00\?/,
+    );
+    expect(t).toContain('To: bob@y.com\nSubject: Lunch\n\nFree on Friday?');
+    expect(t).not.toContain('h1');
+    const changed = describeApproval(
+      { ...base, tool: 'gmail_send_draft', args: { draftId: 'd1', contentHash: 'other' } },
+      new Date(NOW),
+    );
+    expect(changed).toMatch(/draft changed/);
+  });
 });
 
 describe('audio file names for speech-to-text', () => {

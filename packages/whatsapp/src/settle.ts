@@ -9,6 +9,8 @@ export interface SettleOptions {
   voiceReplies?: 'off' | 'when_voice' | 'always';
   /** Only look at runs that changed recently; older ones were handled or are history. */
   lookbackMs?: number;
+  /** For times shown in approval requests. */
+  timezone?: string;
 }
 
 const FAIL_TEXT: Record<string, string> = {
@@ -64,6 +66,7 @@ export class Settler {
             expiresAt: a.expiresAt,
           },
           now,
+          this.o.timezone,
         ),
         { kind: 'approval', refType: 'approval', refId: a.id },
       );

@@ -47,7 +47,43 @@ export interface ApprovalView {
   expiresAt: Date;
 }
 
-export function describeApproval(a: ApprovalView, now = new Date()): string {
+const list = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+
+/** An email send or schedule shows the draft itself (from the preview tool), not ids and hashes. */
+function describeEmail(a: ApprovalView, tz: string): string | undefined {
+  const args = (a.args ?? {}) as Record<string, unknown>;
+  const p = (a.preview ?? {}) as Record<string, unknown>;
+  if (typeof p.subject !== 'string' || typeof p.body !== 'string') return undefined;
+  let when = '';
+  if (a.tool === 'gmail_schedule_draft') {
+    const at = typeof args.sendAt === 'string' ? new Date(args.sendAt) : null;
+    if (!at || Number.isNaN(at.getTime())) return undefined;
+    when = ` on ${new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'short', timeZone: tz }).format(at)}`;
+  }
+  const from = typeof p.account === 'string' ? ` from ${p.account}` : '';
+  const changed = typeof p.contentHash === 'string' && p.contentHash !== args.contentHash;
+  return [
+    `Want me to send this email${from}${when}?`,
+    '',
+    `To: ${list(p.to).join(', ')}`,
+    ...(list(p.cc).length ? [`Cc: ${list(p.cc).join(', ')}`] : []),
+    ...(list(p.bcc).length ? [`Bcc: ${list(p.bcc).join(', ')}`] : []),
+    `Subject: ${p.subject || '(no subject)'}`,
+    '',
+    clip(p.body, 1500),
+    '',
+    changed
+      ? 'Heads up: this draft changed after I wrote it, so sending would be refused. Say no and ask me again.'
+      : 'Say yes to send it or no to scrap it.',
+  ].join('\n');
+}
+
+export function describeApproval(a: ApprovalView, now = new Date(), tz = 'UTC'): string {
+  if (a.tool === 'gmail_send_draft' || a.tool === 'gmail_schedule_draft') {
+    const email = describeEmail(a, tz);
+    if (email) return email;
+  }
   const a0 = (a.args && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>;
   if (
     a.tool === 'whatsapp_send_message' &&

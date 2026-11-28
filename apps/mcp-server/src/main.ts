@@ -1,11 +1,20 @@
-import { baseEnv, embeddingsEnv, mcpServerEnv, parseEnv } from '@alfred/config';
+import { baseEnv, embeddingsEnv, googleEnv, mcpServerEnv, parseEnv } from '@alfred/config';
 import { createPrisma, PostgresNonceStore } from '@alfred/database';
+import { AccountService, CredentialCipher, NotificationService } from '@alfred/integrations';
+import {
+  GmailApi,
+  GoogleAccessTokens,
+  GoogleOAuthService,
+  GoogleTokenApiImpl,
+} from '@alfred/integrations/google';
 import { MemoryService, OpenAiCompatibleEmbeddings } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
 import { createMcpHttpServer } from './server.js';
+import { ScheduledEmailSender } from './tools/gmail.js';
 
 const env = parseEnv(baseEnv.extend(mcpServerEnv.shape));
 const emb = parseEnv(embeddingsEnv);
+const g = parseEnv(googleEnv);
 const log = createLogger({ service: 'mcp-server', level: env.LOG_LEVEL });
 
 const prisma = createPrisma(env.DATABASE_URL);
@@ -18,6 +27,41 @@ const embedder = emb.EMBEDDINGS_BASE_URL
   : undefined;
 const memory = new MemoryService(prisma, { embedder, onWarn: (m, c) => log.warn(c, m) });
 
+// Gmail: on only when Google OAuth is configured (env validation guarantees all-or-nothing).
+let google: Parameters<typeof createMcpHttpServer>[0]['google'];
+let sender: ScheduledEmailSender | undefined;
+if (g.GOOGLE_CLIENT_ID) {
+  const notifications = new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE });
+  const accounts = new AccountService(
+    prisma,
+    CredentialCipher.fromEnv(g.CREDENTIAL_ENCRYPTION_KEY!),
+    notifications,
+  );
+  const tokenApi = new GoogleTokenApiImpl({
+    clientId: g.GOOGLE_CLIENT_ID,
+    clientSecret: g.GOOGLE_CLIENT_SECRET!,
+    redirectUri: g.GOOGLE_REDIRECT_URI!,
+  });
+  const tokens = new GoogleAccessTokens(accounts, tokenApi);
+  const tools = {
+    prisma,
+    accounts,
+    gmail: (accountId: string) => new GmailApi(() => tokens.get(accountId)),
+    timezone: env.USER_TIMEZONE,
+  };
+  google = {
+    tools,
+    oauth: new GoogleOAuthService(
+      prisma,
+      CredentialCipher.fromEnv(g.CREDENTIAL_ENCRYPTION_KEY!),
+      accounts,
+      tokenApi,
+    ),
+  };
+  sender = new ScheduledEmailSender({ ...tools, notifications, log });
+  sender.start();
+}
+
 const s = createMcpHttpServer({
   authToken: env.MCP_AUTH_TOKEN,
   approvalSecret: env.APPROVAL_SIGNING_SECRET,
@@ -27,6 +71,7 @@ const s = createMcpHttpServer({
   nonces: new PostgresNonceStore(prisma), // replay protection survives restarts
   memory: { memory },
   demoTools: env.ENABLE_DEMO_TOOLS,
+  google,
   assistant: {
     prisma,
     timezone: env.USER_TIMEZONE,
@@ -38,7 +83,7 @@ const s = createMcpHttpServer({
 
 s.http.listen(env.MCP_PORT, '0.0.0.0', () =>
   log.info(
-    { port: env.MCP_PORT, semanticSearch: Boolean(embedder) },
+    { port: env.MCP_PORT, semanticSearch: Boolean(embedder), gmail: Boolean(google) },
     'mcp server listening (private network only)',
   ),
 );
@@ -46,6 +91,7 @@ s.http.listen(env.MCP_PORT, '0.0.0.0', () =>
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.once(sig, () => {
     log.info({ sig }, 'shutting down');
+    sender?.stop();
     s.close()
       .then(() => prisma.$disconnect())
       .then(
