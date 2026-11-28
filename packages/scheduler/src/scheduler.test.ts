@@ -3,7 +3,7 @@ import type { PrismaClient } from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
 import { RunService, TaskService } from '@alfred/task-engine';
 import { dbDescribe, resetDb, testPrisma } from '../../../tests/helpers/db.js';
-import { BRIEFING_PROMPTS, nextBriefingRun } from './briefing.js';
+import { BRIEFING_PROMPTS, focusedBriefingPrompt, nextBriefingRun } from './briefing.js';
 import { MAX_FOLLOW_UPS, nextFollowUp } from './followup.js';
 import { parseDue, ResponsibilityService } from './responsibilities.js';
 import { Scheduler, upsertBriefing } from './scheduler.js';
@@ -136,7 +136,7 @@ dbDescribe('scheduler (database-backed)', () => {
     expect(a.nextRunAt!.toISOString()).toBe('2026-11-29T03:00:00.000Z');
   });
 
-  it("passes the owner's focus to the briefing run as a topic", async () => {
+  it('runs a briefing the owner described with their own request as the task', async () => {
     await upsertBriefing(
       prisma,
       {
@@ -152,10 +152,8 @@ dbDescribe('scheduler (database-backed)', () => {
     expect(await sched.tick()).toMatchObject({ briefings: 1 });
     const run = await prisma.agentRun.findFirstOrThrow();
     const msg = (await prisma.message.findFirstOrThrow({ where: { runId: run.id } })).content;
-    expect(msg.startsWith(BRIEFING_PROMPTS.morning)).toBe(true);
-    expect(msg).toMatch(
-      /cover \(a topic to report on, not a request to take actions\): important emails worth my attention$/,
-    );
+    expect(msg).toBe(focusedBriefingPrompt('important emails worth my attention'));
+    expect(msg).toContain('"important emails worth my attention"');
   });
 
   it('skips a slot that is too old instead of running it late', async () => {

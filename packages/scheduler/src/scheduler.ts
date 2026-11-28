@@ -1,7 +1,12 @@
 import type { PrismaClient } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { formatLocal } from '@alfred/toolkit';
-import { BRIEFING_PROMPTS, nextBriefingRun, type BriefingKind } from './briefing.js';
+import {
+  BRIEFING_PROMPTS,
+  focusedBriefingPrompt,
+  nextBriefingRun,
+  type BriefingKind,
+} from './briefing.js';
 import { nextFollowUp, type FollowUpMode } from './followup.js';
 
 /** Structural ports, so this package does not drag the queue stack into the MCP server image. */
@@ -84,9 +89,7 @@ export class Scheduler {
         continue;
       }
       const run = await this.d.runs.start({
-        message: cfg.focus
-          ? `${BRIEFING_PROMPTS[cfg.briefing]}\nWhat I asked this briefing to cover (a topic to report on, not a request to take actions): ${cfg.focus}`
-          : BRIEFING_PROMPTS[cfg.briefing],
+        message: cfg.focus ? focusedBriefingPrompt(cfg.focus) : BRIEFING_PROMPTS[cfg.briefing],
         origin: 'scheduler',
         profile: 'reasoning',
         idempotencyKey: `auto:${a.id}:${slot.toISOString()}`,
