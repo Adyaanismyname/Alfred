@@ -251,7 +251,7 @@ export const utilityDefs: ToolDef[] = [
   ),
   internal(
     'briefing_schedule',
-    'Schedule a recurring morning, evening or weekly briefing at a local time. The text is fixed; you pick only kind, time and days.',
+    "Schedule a recurring morning, evening or weekly briefing at a local time. You pick kind, time and days, and pass the owner's own wording as `focus` when they said what it should cover (e.g. important emails).",
   ),
   approval(
     'whatsapp_send_message',

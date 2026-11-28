@@ -232,6 +232,7 @@ export function registerAssistantTools(
     days: z.array(z.number()),
     nextRunAt: z.string().nullable(),
     nextRunAtLocal: z.string().nullable(),
+    focus: z.string().nullable(),
   });
   defineTool(server, deps, {
     name: 'briefing_schedule',
@@ -243,14 +244,22 @@ export function registerAssistantTools(
         .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
         .describe('24-hour local time, HH:MM'),
       days: z.enum(['daily', 'weekdays', 'weekends']).default('daily'),
+      focus: z
+        .string()
+        .max(300)
+        .optional()
+        .describe(
+          'What the owner wants this briefing to cover, in their words, if they said (e.g. only important emails)',
+        ),
     }),
     output: z.object({ briefing: briefingShape }),
-    handler: async ({ kind, time, days }) => {
+    handler: async ({ kind, time, days, focus }) => {
       const row = await upsertBriefing(a.prisma, {
         kind,
         time,
         days: [...BRIEFING_DAYS[days]],
         timezone: tz,
+        focus: focus?.trim() || undefined,
       });
       const n = when(row.nextRunAt, tz);
       return {
@@ -260,6 +269,7 @@ export function registerAssistantTools(
           days: [...BRIEFING_DAYS[days]],
           nextRunAt: n.utc,
           nextRunAtLocal: n.local,
+          focus: focus?.trim() || null,
         },
       };
     },
@@ -280,6 +290,7 @@ export function registerAssistantTools(
             briefing: 'morning' | 'evening' | 'weekly';
             time: string;
             days: number[];
+            focus?: string;
           };
           const n = when(r.nextRunAt, tz);
           return {
@@ -289,6 +300,7 @@ export function registerAssistantTools(
             enabled: r.enabled,
             nextRunAt: n.utc,
             nextRunAtLocal: n.local,
+            focus: c.focus ?? null,
           };
         }),
       };
