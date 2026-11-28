@@ -9,7 +9,6 @@ import {
   estimateCostUsd,
   LlmError,
   type LlmCallOptions,
-  type LlmMessage,
   type LlmProvider,
   type LlmRequest,
   type LlmResponse,
@@ -18,6 +17,14 @@ import {
   type Pricing,
   type RateLimitInfo,
 } from './index.js';
+import {
+  finishReason as finish,
+  toOpenAiMessages,
+  toUsage,
+  type WireUsage as Usage,
+} from './openai.js';
+
+export const toGroqMessages = toOpenAiMessages;
 
 export interface GroqProviderConfig {
   apiKey: string;
@@ -34,31 +41,6 @@ export interface GroqLike {
     completions: { create(body: unknown, opts?: { signal?: AbortSignal }): Promise<unknown> };
   };
   models: { list(): Promise<{ data: Array<{ id: string; active?: boolean }> }> };
-}
-
-export function toGroqMessages(messages: LlmMessage[]): unknown[] {
-  return messages.map((m) => {
-    switch (m.role) {
-      case 'assistant':
-        return {
-          role: 'assistant',
-          content: m.content,
-          ...(m.toolCalls?.length
-            ? {
-                tool_calls: m.toolCalls.map((c) => ({
-                  id: c.id,
-                  type: 'function',
-                  function: { name: c.name, arguments: c.arguments },
-                })),
-              }
-            : {}),
-        };
-      case 'tool':
-        return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
-      default:
-        return { role: m.role, content: m.content };
-    }
-  });
 }
 
 /** "7.66s", "2m59.56s", "120ms" -> milliseconds. */
@@ -132,11 +114,6 @@ export function classifyGroqError(e: unknown): LlmError {
   });
 }
 
-const finish = (r: string | null | undefined): LlmResponse['finishReason'] =>
-  r === 'stop' || r === 'tool_calls' || r === 'length' ? r : 'other';
-
-type Usage = { prompt_tokens?: number; completion_tokens?: number } | null | undefined;
-
 export class GroqProvider implements LlmProvider {
   readonly name = 'groq';
   private readonly client: GroqLike;
@@ -155,10 +132,13 @@ export class GroqProvider implements LlmProvider {
     const started = Date.now();
     const body: Record<string, unknown> = {
       model,
-      messages: toGroqMessages(req.messages),
+      messages: toOpenAiMessages(req.messages),
       max_completion_tokens: req.maxOutputTokens,
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
       ...(req.reasoningEffort ? { reasoning_effort: req.reasoningEffort } : {}),
+      ...(req.jsonSchema
+        ? { response_format: { type: 'json_schema', json_schema: req.jsonSchema } }
+        : {}),
       ...(req.tools?.length
         ? {
             tools: req.tools.map((t) => ({
@@ -209,10 +189,7 @@ export class GroqProvider implements LlmProvider {
       content: choice.message.content ?? null,
       toolCalls,
       finishReason: finish(choice.finish_reason),
-      usage: {
-        inputTokens: r.usage?.prompt_tokens ?? 0,
-        outputTokens: r.usage?.completion_tokens ?? 0,
-      },
+      usage: toUsage(r.usage),
       ...(rateLimit ? { rateLimit } : {}),
     };
   }
@@ -283,10 +260,7 @@ export class GroqProvider implements LlmProvider {
       content: content || null,
       toolCalls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, v]) => v),
       finishReason: finish(reason),
-      usage: {
-        inputTokens: usage?.prompt_tokens ?? 0,
-        outputTokens: usage?.completion_tokens ?? 0,
-      },
+      usage: toUsage(usage),
     };
   }
 

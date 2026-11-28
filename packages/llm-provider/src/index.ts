@@ -47,14 +47,35 @@ export interface LlmRequest {
   /** Reasoning models only. Unset = the provider's default. */
   reasoningEffort?: ReasoningEffort;
   parallelToolCalls?: boolean;
+  /** Ask for a reply matching this JSON Schema. Sent only to providers that take `response_format`. */
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
+}
+
+export interface LlmUsage {
+  inputTokens: number;
+  outputTokens: number;
+  /** Where the provider reports them (both are already counted in the totals above). */
+  reasoningTokens?: number;
+  cachedInputTokens?: number;
+}
+
+/** A provider that was passed over for this call, and why. */
+export interface ProviderSwitch {
+  from: string;
+  reason: 'cooldown' | 'quota' | LlmErrorKind;
 }
 
 export interface LlmResponse {
   content: string | null;
   toolCalls: LlmToolCall[];
   finishReason: 'stop' | 'tool_calls' | 'length' | 'other';
-  usage: { inputTokens: number; outputTokens: number };
+  usage: LlmUsage;
   model: string;
+  /** Which provider answered, when a router chose. */
+  provider?: string;
+  switches?: ProviderSwitch[];
+  /** Cloudflare neurons this call was charged against the daily allowance (estimate). */
+  neurons?: number;
   latencyMs: number;
   /** Estimate from configured prices; NOT provider billing. */
   estimatedCostUsd: number;
@@ -96,6 +117,8 @@ export class LlmError extends Error {
       retryable?: boolean;
       retryAfterMs?: number;
       status?: number;
+      /** The provider's own error code. */
+      code?: string;
       cause?: unknown;
     } = {},
   ) {
@@ -173,7 +196,9 @@ export class RetryingProvider implements LlmProvider {
     for (let attempt = 1; ; attempt++) {
       try {
         const res = await this.inner.chat(req, opts);
-        return attempt === 1 ? res : { ...res, attempts: attempt, waitedMs };
+        return attempt === 1
+          ? res
+          : { ...res, attempts: attempt, waitedMs: waitedMs + (res.waitedMs ?? 0) };
       } catch (e) {
         if (
           !(e instanceof LlmError) ||
@@ -200,4 +225,7 @@ export class RetryingProvider implements LlmProvider {
 }
 
 export * from './gate.js';
-export * from './fallback.js';
+export * from './failover.js';
+export * from './quota.js';
+export * from './openai.js';
+export * from './cloudflare.js';

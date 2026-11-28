@@ -3,7 +3,14 @@ import { afterAll, afterEach, beforeEach, expect, it } from 'vitest';
 import { AgentLimits } from '@alfred/contracts';
 import { ToolGatewayError, type ToolCallRequest, type ToolGateway } from '@alfred/agent-core';
 import { PostgresNonceStore, type PrismaClient } from '@alfred/database';
-import { LlmError } from '@alfred/llm-provider';
+import {
+  FailoverProvider,
+  GatedProvider,
+  InMemoryRateStore,
+  LlmError,
+  RateLimitGate,
+  type Route,
+} from '@alfred/llm-provider';
 import { ScriptedProvider, type ScriptStep } from '@alfred/llm-provider/testing';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
@@ -494,6 +501,62 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
       status: 'FAILED',
       failureReason: 'internal_error',
     });
+  });
+
+  it('switches provider mid-run, keeping history, approval and exactly-once execution', async () => {
+    const limited = { error: new LlmError('rl', 'rate_limit', { retryAfterMs: 600_000 }) };
+    const first = new ScriptedProvider([call('system_get_time', {}, 'call_0'), limited]);
+    // the second provider numbers its calls from zero again
+    const second = new ScriptedProvider([
+      call('demo_send_note', NOTE, 'call_0'),
+      { text: 'Queued your note.' },
+    ]);
+    const route = (provider: string, llm: ScriptedProvider): Route => {
+      const gate = new RateLimitGate(new InMemoryRateStore());
+      return { provider, model: () => 'm', gate: () => gate, llm: new GatedProvider(llm, gate) };
+    };
+    const handler = createAgentRunHandler({
+      prisma,
+      llm: new FailoverProvider([route('groq', first), route('cloudflare', second)]),
+      tools: gateway,
+      permissions: new DefaultPermissionEngine(defaultRegistry, SECRET),
+      registry: defaultRegistry,
+      limits: AgentLimits.parse({}),
+      approvals,
+      conversations,
+      memories,
+      timezone: 'Asia/Karachi',
+    });
+    const runner = new TaskRunner(
+      prisma,
+      tasks,
+      { [AGENT_RUN_TASK]: handler },
+      { workerId: 'w1', heartbeatMs: 20 },
+    );
+    const s = await start('tell my supervisor I will be late');
+    await runner.process(s.taskId);
+
+    // the other provider got the whole run so far, including the first provider's call and its result
+    expect(second.requests[0]!.messages.map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+    ]);
+    // its side-effecting call still waits for the owner
+    expect((await taskOf(s.taskId)).status).toBe('WAITING_APPROVAL');
+    expect(mcp.outbox.items).toHaveLength(0);
+    const pending = await prisma.approval.findFirstOrThrow({ where: { runId: s.runId } });
+    await approvals.decide(pending.id, 'approve', 'api');
+    await runner.process(s.taskId);
+
+    expect((await taskOf(s.taskId)).status).toBe('SUCCEEDED');
+    expect(mcp.outbox.items).toHaveLength(1);
+    const calls = await prisma.toolCall.findMany({ where: { runId: s.runId } });
+    expect(calls).toHaveLength(2);
+    expect(new Set(calls.map((c) => c.providerCallId)).size).toBe(2);
+    const usage = await prisma.modelUsage.findMany({ where: { runId: s.runId } });
+    expect(usage.map((u) => u.provider).sort()).toEqual(['cloudflare', 'cloudflare', 'groq']);
   });
 
   it('an auth failure is not retried', async () => {

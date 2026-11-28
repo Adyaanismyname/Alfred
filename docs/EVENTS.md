@@ -29,11 +29,9 @@ anything.
   - Background calls (scheduler and system runs, conversation summaries) leave `LLM_BACKGROUND_RESERVE` (30%) of
     the remaining minute untouched. They wait for its reset instead, so they cannot starve the owner.
   - If Redis is unreachable, calls go through.
-  - With `GROQ_MODEL_FALLBACK` set (e.g. `openai/gpt-oss-20b`, plus its two prices), a call goes to the fallback
-    model when the main model returns a 429, or while it is in a cooldown any worker saw. This skips the wait, because
-    Groq limits are per model. The main model is tried again once its retry-after has passed. `model_usage` records
-    which model answered, and the worker logs `main model rate-limited: using the fallback model`.
-  - Only when a call starts changes. What the model is asked or decides does not.
+  - State is kept per provider and model. With more than one provider (Cloudflare, or `GROQ_MODEL_FALLBACK`), a call
+    that would wait goes to the next one instead ([PROVIDERS.md](./PROVIDERS.md)).
+  - Only when and where a call goes changes. What the model is asked does not.
 - **BullMQ runs the work.** Tasks reach Redis through the transactional outbox (`outbox_events`, same transaction as
   the task). Interactive runs (WhatsApp, API) get priority `100`; briefings, LMS syncs and other background tasks
   get `0`.
