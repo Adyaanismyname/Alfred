@@ -181,6 +181,13 @@ export const groqEnv = z.object({
   GROQ_PRICE_REASONING_INPUT_PER_MTOK: z.coerce.number().min(0),
   GROQ_PRICE_REASONING_OUTPUT_PER_MTOK: z.coerce.number().min(0),
   GROQ_REQUEST_TIMEOUT_MS: num(60_000),
+  /**
+   * Used for every profile while the main models are rate-limited (Groq limits are per model), e.g. a smaller model
+   * with its own budget. Unset = no fallback: calls wait and retry. Needs its two prices.
+   */
+  GROQ_MODEL_FALLBACK: z.string().min(1).optional(),
+  GROQ_PRICE_FALLBACK_INPUT_PER_MTOK: z.coerce.number().min(0).optional(),
+  GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK: z.coerce.number().min(0).optional(),
 });
 
 export const apiEnv = z.object({

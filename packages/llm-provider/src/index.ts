@@ -200,3 +200,4 @@ export class RetryingProvider implements LlmProvider {
 }
 
 export * from './gate.js';
+export * from './fallback.js';
