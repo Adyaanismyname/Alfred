@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { authorize, canonicalId, parseAllowlist, type AuthConfig } from './identity.js';
 import { matchApprovalIntent } from './intent.js';
-import { splitMessage } from './chunk.js';
+import { splitMessage, toChatText } from './chunk.js';
 import { describeApproval } from './approval-text.js';
 import type { InboundMessage } from './types.js';
 
@@ -212,5 +212,32 @@ describe('audio file names for speech-to-text', () => {
     expect(audioFilename('clip.oga', 'audio/ogg')).toBe('clip.ogg');
     expect(audioFilename('a.wav', 'audio/wav')).toBe('a.wav');
     expect(audioFilename('x', 'application/octet-stream')).toBe('x.ogg');
+  });
+});
+
+describe('toChatText', () => {
+  it('renders markdown a model slips in down to chat formatting, leaving plain text alone', () => {
+    const md = [
+      '## Due soon',
+      '',
+      '| Course | Assignment | Due |',
+      '|--------|:-----------|----:|',
+      '| **CS-412** | Lab 11 | 29 Nov 23:59 |',
+      '| MGT-271 | Assignment 2 | 10 Dec 10:00 |',
+      '',
+      'Lab 11 is the **urgent** one.',
+    ].join('\n');
+    expect(toChatText(md)).toBe(
+      [
+        '*Due soon*',
+        '',
+        '- *CS-412* · Lab 11 · 29 Nov 23:59',
+        '- MGT-271 · Assignment 2 · 10 Dec 10:00',
+        '',
+        'Lab 11 is the *urgent* one.',
+      ].join('\n'),
+    );
+    const plain = 'lab 11 is due tonight at 11:59 | the rest can wait. *bold* stays, 2 * 3 = 6';
+    expect(toChatText(plain)).toBe(plain);
   });
 });

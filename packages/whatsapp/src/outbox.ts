@@ -1,6 +1,6 @@
 import type { ChannelOutbound, PrismaClient } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
-import { splitMessage } from './chunk.js';
+import { splitMessage, toChatText } from './chunk.js';
 import type { GroqMedia } from './media/groq.js';
 import type { WhatsAppTransport } from './types.js';
 
@@ -74,7 +74,7 @@ export class Outbox {
   }
 
   async enqueueText(key: string, text: string, e: EnqueueOptions): Promise<number> {
-    const parts = splitMessage(text, this.o.chunkChars ?? 3000);
+    const parts = splitMessage(toChatText(text), this.o.chunkChars ?? 3000);
     if (parts.length === 0) return 0;
     const base = this.now().getTime();
     const r = await this.d.prisma.channelOutbound.createMany({
