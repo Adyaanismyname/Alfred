@@ -190,6 +190,35 @@ export const groqEnv = z.object({
   GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK: z.coerce.number().min(0).optional(),
 });
 
+/** Which inference providers serve model calls, in order of preference (docs/PROVIDERS.md). */
+export const llmRoutingEnv = z.object({
+  LLM_PROVIDER_PRIMARY: z.string().min(1).default('groq'),
+  /** Comma separated, tried in order when the providers before them cannot take a call. */
+  LLM_PROVIDER_FALLBACKS: z.string().default(''),
+  /** Tried first for calls that offer tools. Unset = the primary. */
+  LLM_PROVIDER_TOOLS: z.string().min(1).optional(),
+  /** Refuse any configuration that would spend past a provider's free allowance. */
+  LLM_FREE_ONLY: bool.default(true),
+});
+
+export const cloudflareEnv = z.object({
+  CLOUDFLARE_ENABLED: bool.default(false),
+  /** Consent to send chat history, memory, mail and LMS data to Cloudflare. Without it Cloudflare is not used. */
+  CLOUDFLARE_ALLOW_PRIVATE_DATA: bool.default(false),
+  CLOUDFLARE_ACCOUNT_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9]{1,64}$/, 'CLOUDFLARE_ACCOUNT_ID is the hex id from the dashboard')
+    .optional(),
+  CLOUDFLARE_API_TOKEN: z.string().min(1).optional(),
+  /** No default on purpose, like every model and price here. */
+  CLOUDFLARE_MODEL_CHAT: z.string().min(1).optional(),
+  CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: z.coerce.number().positive().optional(),
+  CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS: z.coerce.number().positive().optional(),
+  /** Neurons Alfred may spend per UTC day: below the free 10,000 to leave room for estimation error. */
+  CLOUDFLARE_DAILY_NEURON_BUDGET: z.coerce.number().int().min(0).default(9000),
+  CLOUDFLARE_REQUEST_TIMEOUT_MS: num(60_000),
+});
+
 export const apiEnv = z.object({
   API_PORT: num(3000),
   API_OWNER_TOKEN: z.string().min(32, 'API_OWNER_TOKEN must be >= 32 chars'),

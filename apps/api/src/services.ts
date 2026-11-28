@@ -1,6 +1,6 @@
 import type { PrismaClient } from '@alfred/database';
 import type { ConversationService, MemoryService } from '@alfred/memory';
-import type { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
+import type { ApprovalService, RouteSnapshot, RunService, TaskService } from '@alfred/task-engine';
 
 /** Connecting Google accounts. Implemented by the MCP server (the only process holding credentials). */
 export interface GoogleAdmin {
@@ -17,6 +17,8 @@ export interface Services {
   approvals: ApprovalService;
   memories: MemoryService;
   conversations: ConversationService;
+  /** Today's usage and rate state per inference route (from Redis). */
+  inference?: () => Promise<RouteSnapshot[]>;
   /** Absent when Google is not configured. */
   google?: GoogleAdmin;
 }

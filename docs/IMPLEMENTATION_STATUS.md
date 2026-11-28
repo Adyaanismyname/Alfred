@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: event-driven harness (2026-11-28). Update this file at the end of every milestone._
+_Last updated: inference failover (2026-11-29). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -16,6 +16,15 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4 |
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
+
+## Inference failover: Cloudflare Workers AI (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
+
+🟡 **Built; tested with fakes, real Postgres and real Redis; never run against the real Cloudflare endpoint, and no
+live comparison with Groq has been run.**
+
+- Router with per-model rate state, circuit breaker, and an atomic daily neuron budget; Cloudflare only with explicit
+  data consent. Provider, switches, neurons and latency in the diagnostics.
+- Next: `pnpm eval:providers` with real credentials, then enable in Dokploy.
 
 ## CLI programs: GitHub CLI (2026-11-28; see [CLI.md](./CLI.md))
 

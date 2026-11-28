@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { RateLimitGate, type LlmRequest } from '@alfred/llm-provider';
-import { redisConnectionFromUrl, RedisRateStore } from '@alfred/task-engine';
+import {
+  rateKey,
+  redisConnectionFromUrl,
+  RedisRateStore,
+  RedisUsageStore,
+} from '@alfred/task-engine';
 import { redisDescribe, TEST_REDIS_URL } from '../helpers/db.js';
 
 const req: LlmRequest = {
@@ -11,6 +16,39 @@ const req: LlmRequest = {
 };
 
 redisDescribe('LLM rate budget shared between workers (Redis)', () => {
+  it('concurrent workers cannot reserve past the daily allowance, and a long cooldown is kept', async () => {
+    const prefix = `alfred:test:usage:${randomUUID()}`;
+    const route = `cloudflare:${randomUUID()}`;
+    const conn = redisConnectionFromUrl(TEST_REDIS_URL!);
+    const [a, b] = [new RedisUsageStore(conn, prefix), new RedisUsageStore(conn, prefix)];
+    const rate = new RedisRateStore(conn, rateKey(route));
+    const day = new Date().toISOString().slice(0, 10);
+    try {
+      const got = await Promise.all(
+        Array.from({ length: 30 }, (_, i) => (i % 2 ? a : b).reserve(route, day, 100, 1000, 1500)),
+      );
+      expect(got.filter(Boolean)).toHaveLength(10);
+      const done = await a.begin(route);
+      await b.add(route, day, { ok: 1, neurons: -50 });
+      await new RateLimitGate(rate).cooldown(3_600_000);
+      await rate.write({ failures: 1 }); // a later write must not shorten the state's life
+      expect(await b.snapshot()).toMatchObject([
+        {
+          route,
+          inFlight: 1,
+          today: { neurons: 950, neuronLimit: 1500, ok: 1 },
+          rate: { failures: 1 },
+        },
+      ]);
+      const redis = (rate as unknown as { redis: { pttl(k: string): Promise<number> } }).redis;
+      expect(await redis.pttl(rateKey(route))).toBeGreaterThan(3_000_000);
+      await done();
+      expect((await a.snapshot())[0]!.inFlight).toBe(0);
+    } finally {
+      await Promise.all([a.close(), b.close(), rate.close()]);
+    }
+  });
+
   it("one worker's view of Groq's budget and 429s holds back the other's background calls, not interactive ones", async () => {
     const key = `alfred:test:rl:${randomUUID()}`;
     const conn = redisConnectionFromUrl(TEST_REDIS_URL!);

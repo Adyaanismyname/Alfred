@@ -262,6 +262,15 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
         },
         {
           taskId: task.id,
+          type: 'agent.llm',
+          data: {
+            model: 'c',
+            provider: 'cloudflare',
+            switches: [{ from: 'groq:g', reason: 'rate_limit' }],
+          },
+        },
+        {
+          taskId: task.id,
           type: 'agent.llm.failed',
           data: { kind: 'rate_limit', status: 429, message: 'rate limited' },
         },
@@ -283,6 +292,13 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
       n: 1,
     });
     expect(d.runFailures).toContainEqual({ reason: 'llm_rate_limit', n: 1 });
+    expect(d.providerSwitches).toEqual([
+      { from: 'groq:g', reason: 'rate_limit', answeredBy: 'cloudflare', n: 1 },
+    ]);
+    const from = new Date(Date.now() - 3_600_000).toISOString();
+    const latency = await api('GET', `/v1/diagnostics/latency?from=${from}`);
+    expect(latency.status).toBe(200);
+    expect((await json(latency)).whatsappRepliesByFailover).toEqual([]);
     expect(d.llmEvents[0]).toMatchObject({
       retriedCalls: 1,
       totalWaitedMs: 30000,

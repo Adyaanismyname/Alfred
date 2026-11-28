@@ -393,7 +393,7 @@ async function recordEvent(d: AgentHandlerDeps, ctx: { task: { id: string } }, e
       await d.prisma.modelUsage.create({
         data: {
           runId: e.runId,
-          provider: d.llm.name,
+          provider: e.provider ?? d.llm.name,
           model: e.model,
           inputTokens: e.inputTokens,
           outputTokens: e.outputTokens,
@@ -411,6 +411,11 @@ async function recordEvent(d: AgentHandlerDeps, ctx: { task: { id: string } }, e
             outputTokens: e.outputTokens,
             latencyMs: e.latencyMs,
             finishReason: e.finishReason,
+            provider: e.provider,
+            switches: e.switches,
+            reasoningTokens: e.reasoningTokens,
+            cachedInputTokens: e.cachedInputTokens,
+            neurons: e.neurons,
             attempts: e.attempts,
             waitedMs: e.waitedMs,
             remainingTokens: e.remainingTokens,

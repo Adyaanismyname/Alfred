@@ -1093,6 +1093,15 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
         latencyMs: res.latencyMs,
         costUsd: res.estimatedCostUsd,
         finishReason: res.finishReason,
+        ...(res.provider ? { provider: res.provider } : {}),
+        ...(res.switches ? { switches: res.switches } : {}),
+        ...(res.usage.reasoningTokens !== undefined
+          ? { reasoningTokens: res.usage.reasoningTokens }
+          : {}),
+        ...(res.usage.cachedInputTokens !== undefined
+          ? { cachedInputTokens: res.usage.cachedInputTokens }
+          : {}),
+        ...(res.neurons !== undefined ? { neurons: res.neurons } : {}),
         ...(res.attempts ? { attempts: res.attempts, waitedMs: res.waitedMs } : {}),
         ...(res.rateLimit
           ? {

@@ -36,14 +36,15 @@ approval payloads; they are shown in full.
 
 ## What leaves the machine
 
-| Recipient            | Data                                                                                                                                | When              |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| Groq                 | system prompt, conversation context (history/summaries), tool schemas, tool results the loop feeds back (size-capped), user message | every LLM call    |
-| WhatsApp             | your messages, voice notes, images, documents and Alfred's replies, through WAHA or Baileys (unofficial; see WHATSAPP.md)           | always            |
-| Groq (voice, images) | voice notes (audio) for transcription, images for description, text to speak; only when you send them / enable voice replies        | when used         |
-| Anthropic (M5)       | the coding task prompt, repository contents Claude reads                                                                            | coding tasks only |
-| Google (Gmail)       | OAuth/auth requests; Gmail API calls the tools make                                                                                 | when used         |
-| NUST LMS (Moodle)    | your LMS username/password (once, to `/login/token.php`) or token; read-only web-service calls; nothing about you is uploaded       | sync + LMS tools  |
+| Recipient                                                              | Data                                                                                                                                | When                   |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Groq                                                                   | system prompt, conversation context (history/summaries), tool schemas, tool results the loop feeds back (size-capped), user message | every LLM call         |
+| WhatsApp                                                               | your messages, voice notes, images, documents and Alfred's replies, through WAHA or Baileys (unofficial; see WHATSAPP.md)           | always                 |
+| Groq (voice, images)                                                   | voice notes (audio) for transcription, images for description, text to speak; only when you send them / enable voice replies        | when used              |
+| Cloudflare Workers AI (only with `CLOUDFLARE_ALLOW_PRIVATE_DATA=true`) | the same as the Groq LLM row                                                                                                        | calls Groq cannot take |
+| Anthropic (M5)                                                         | the coding task prompt, repository contents Claude reads                                                                            | coding tasks only      |
+| Google (Gmail)                                                         | OAuth/auth requests; Gmail API calls the tools make                                                                                 | when used              |
+| NUST LMS (Moodle)                                                      | your LMS username/password (once, to `/login/token.php`) or token; read-only web-service calls; nothing about you is uploaded       | sync + LMS tools       |
 
 Nothing is sent to a second LLM provider unless you configure one. No provider is ever chosen as a
 silent fallback. Tool results containing email bodies etc. are only included in LLM context when

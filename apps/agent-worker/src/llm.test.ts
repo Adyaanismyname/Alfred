@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import { InMemoryRateStore, InMemoryUsageStore } from '@alfred/llm-provider';
+import type { GroqLike } from '@alfred/llm-provider/groq';
+import { createLogger } from '@alfred/observability';
+import { buildLlm, type LlmDeps, type LlmEnv } from './llm.js';
+
+const env = (over: Partial<LlmEnv> = {}): LlmEnv => ({
+  GROQ_API_KEY: 'k',
+  GROQ_MODEL_FAST: 'g',
+  GROQ_MODEL_REASONING: 'g',
+  GROQ_PRICE_FAST_INPUT_PER_MTOK: 0,
+  GROQ_PRICE_FAST_OUTPUT_PER_MTOK: 0,
+  GROQ_PRICE_REASONING_INPUT_PER_MTOK: 0,
+  GROQ_PRICE_REASONING_OUTPUT_PER_MTOK: 0,
+  GROQ_REQUEST_TIMEOUT_MS: 1000,
+  LLM_BACKGROUND_RESERVE: 0.3,
+  LLM_PROVIDER_PRIMARY: 'groq',
+  LLM_PROVIDER_FALLBACKS: 'cloudflare',
+  LLM_FREE_ONLY: true,
+  CLOUDFLARE_ENABLED: true,
+  CLOUDFLARE_ALLOW_PRIVATE_DATA: true,
+  CLOUDFLARE_ACCOUNT_ID: 'abc',
+  CLOUDFLARE_API_TOKEN: 't',
+  CLOUDFLARE_MODEL_CHAT: 'cf-model',
+  CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: 1,
+  CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS: 1,
+  CLOUDFLARE_DAILY_NEURON_BUDGET: 9000,
+  CLOUDFLARE_REQUEST_TIMEOUT_MS: 1000,
+  ...over,
+});
+const groq = (list: () => Promise<{ data: Array<{ id: string }> }>): GroqLike => ({
+  chat: { completions: { create: async () => ({}) } },
+  models: { list },
+});
+const deps = (client = groq(async () => ({ data: [{ id: 'g' }, { id: 's' }] }))): LlmDeps => ({
+  rateStore: () => new InMemoryRateStore(),
+  usage: new InMemoryUsageStore(),
+  log: createLogger({ service: 'test', level: 'silent' }),
+  groqClient: client,
+});
+const names = async (e: LlmEnv, d = deps()) =>
+  (await buildLlm(e, d)).routes.map((r) => `${r.provider}:${r.model('chat')}`);
+
+describe('provider configuration', () => {
+  it('orders Groq, then Cloudflare, then the smaller Groq model', async () => {
+    expect(
+      await names(
+        env({
+          GROQ_MODEL_FALLBACK: 's',
+          GROQ_PRICE_FALLBACK_INPUT_PER_MTOK: 0,
+          GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK: 0,
+        }),
+      ),
+    ).toEqual(['groq:g', 'cloudflare:cf-model', 'groq:s']);
+  });
+
+  it('a tools provider needs no separate fallback entry, and still needs consent', async () => {
+    const tools = { LLM_PROVIDER_FALLBACKS: '', LLM_PROVIDER_TOOLS: 'cloudflare' };
+    expect(await names(env(tools))).toEqual(['groq:g', 'cloudflare:cf-model']);
+    expect(await names(env({ ...tools, CLOUDFLARE_ALLOW_PRIVATE_DATA: false }))).toEqual([
+      'groq:g',
+    ]);
+  });
+
+  it('never sends anything to Cloudflare without being enabled AND given consent', async () => {
+    expect(await names(env({ CLOUDFLARE_ALLOW_PRIVATE_DATA: false }))).toEqual(['groq:g']);
+    expect(await names(env({ CLOUDFLARE_ENABLED: false }))).toEqual(['groq:g']);
+    expect(await names(env({ LLM_PROVIDER_FALLBACKS: '' }))).toEqual(['groq:g']);
+    await expect(
+      names(
+        env({
+          LLM_PROVIDER_PRIMARY: 'cloudflare',
+          LLM_PROVIDER_FALLBACKS: '',
+          CLOUDFLARE_ALLOW_PRIVATE_DATA: false,
+        }),
+      ),
+    ).rejects.toThrow('no usable inference provider');
+  });
+
+  it('refuses a paid-size budget in free-only mode, missing settings and unknown providers', async () => {
+    await expect(names(env({ CLOUDFLARE_DAILY_NEURON_BUDGET: 10_001 }))).rejects.toThrow('free');
+    await expect(names(env({ CLOUDFLARE_API_TOKEN: undefined }))).rejects.toThrow(
+      'CLOUDFLARE_API_TOKEN',
+    );
+    await expect(names(env({ LLM_PROVIDER_FALLBACKS: 'openrouter' }))).rejects.toThrow(
+      'unknown inference provider',
+    );
+  });
+
+  it('starts during a Groq outage only when something else can serve', async () => {
+    const down = () => deps(groq(async () => Promise.reject(new Error('down'))));
+    expect(await names(env(), down())).toHaveLength(2);
+    await expect(names(env({ CLOUDFLARE_ENABLED: false }), down())).rejects.toThrow();
+  });
+});

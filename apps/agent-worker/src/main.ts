@@ -4,9 +4,11 @@ import {
   agentLimitsEnv,
   approvalEnv,
   baseEnv,
+  cloudflareEnv,
   databaseEnv,
   groqEnv,
   limitsFromEnv,
+  llmRoutingEnv,
   lmsScheduleEnv,
   mcpClientEnv,
   parseEnv,
@@ -23,14 +25,6 @@ import {
 } from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
 import { AcademicScheduler, Scheduler } from '@alfred/scheduler';
-import {
-  FallbackProvider,
-  GatedProvider,
-  RateLimitGate,
-  RetryingProvider,
-  type LlmProvider,
-} from '@alfred/llm-provider';
-import { GroqProvider } from '@alfred/llm-provider/groq';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
@@ -45,13 +39,16 @@ import {
   OutboxDispatcher,
   Reaper,
   RunService,
+  rateKey,
   redisConnectionFromUrl,
   RedisRateStore,
+  RedisUsageStore,
   startTaskWorker,
   TaskRunner,
   TaskService,
 } from '@alfred/task-engine';
 import { z } from 'zod';
+import { buildLlm } from './llm.js';
 import { createLmsSyncHandler, LMS_SYNC_TASK } from './lms.js';
 
 const env = parseEnv(
@@ -62,6 +59,8 @@ const env = parseEnv(
     .extend(agentLimitsEnv.shape)
     .extend(agentArchEnv.shape)
     .extend(groqEnv.shape)
+    .extend(llmRoutingEnv.shape)
+    .extend(cloudflareEnv.shape)
     .extend(lmsScheduleEnv.shape)
     .extend({
       REDIS_URL: z.string().min(1),
@@ -77,115 +76,29 @@ const workerId = `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
 async function main() {
   const prisma = createPrisma(env.DATABASE_URL);
 
-  // --- LLM: models come from env only. Refuse to start with models Groq doesn't list.
-  // `chat` (live conversation) is a separate profile. Unset, or the same model as `reasoning`, it simply shares
-  // that model and its prices; a different model needs its own prices so spend limits stay meaningful.
-  const chatModel =
-    env.GROQ_MODEL_CHAT && env.GROQ_MODEL_CHAT !== env.GROQ_MODEL_REASONING
-      ? env.GROQ_MODEL_CHAT
-      : undefined;
-  if (
-    chatModel &&
-    (env.GROQ_PRICE_CHAT_INPUT_PER_MTOK === undefined ||
-      env.GROQ_PRICE_CHAT_OUTPUT_PER_MTOK === undefined)
-  )
-    throw new Error(
-      'GROQ_MODEL_CHAT is a different model from GROQ_MODEL_REASONING, so GROQ_PRICE_CHAT_INPUT_PER_MTOK and GROQ_PRICE_CHAT_OUTPUT_PER_MTOK are required',
-    );
-  const groq = new GroqProvider({
-    apiKey: env.GROQ_API_KEY,
-    models: {
-      fast: env.GROQ_MODEL_FAST,
-      reasoning: env.GROQ_MODEL_REASONING,
-      ...(chatModel ? { chat: chatModel } : {}),
+  // --- LLM: models come from env only. Providers, their order and failover are assembled in llm.ts.
+  // Rate state and daily usage live in Redis, shared by every worker.
+  const stores: Array<{ close(): Promise<void> }> = [];
+  const usage = new RedisUsageStore(redisConnectionFromUrl(env.REDIS_URL));
+  stores.push(usage);
+  const { llm, routes, groq } = await buildLlm(env, {
+    usage,
+    log,
+    rateStore: (route) => {
+      const s = new RedisRateStore(redisConnectionFromUrl(env.REDIS_URL), rateKey(route));
+      stores.push(s);
+      return s;
     },
-    pricing: {
-      fast: {
-        inputPerMTokUsd: env.GROQ_PRICE_FAST_INPUT_PER_MTOK,
-        outputPerMTokUsd: env.GROQ_PRICE_FAST_OUTPUT_PER_MTOK,
-      },
-      reasoning: {
-        inputPerMTokUsd: env.GROQ_PRICE_REASONING_INPUT_PER_MTOK,
-        outputPerMTokUsd: env.GROQ_PRICE_REASONING_OUTPUT_PER_MTOK,
-      },
-      ...(chatModel
-        ? {
-            chat: {
-              inputPerMTokUsd: env.GROQ_PRICE_CHAT_INPUT_PER_MTOK!,
-              outputPerMTokUsd: env.GROQ_PRICE_CHAT_OUTPUT_PER_MTOK!,
-            },
-          }
-        : {}),
-    },
-    timeoutMs: env.GROQ_REQUEST_TIMEOUT_MS,
   });
-  const models = await groq.validateModels();
-  const missing = models.filter((m) => !m.available);
-  if (missing.length)
-    throw new Error(
-      `Groq does not list these configured models as active: ${missing.map((m) => `${m.profile}=${m.model}`).join(', ')}`,
-    );
-  if (env.GROQ_PROBE_TOOLS === 'true') {
-    for (const m of models) {
-      if (!(await groq.probeToolCalling(m.profile)))
-        throw new Error(
-          `model ${m.model} (${m.profile}) did not produce a tool call in the startup probe`,
-        );
-      log.info({ profile: m.profile, model: m.model }, 'tool-calling probe passed');
+  log.info({ providers: routes.map((r) => `${r.provider}:${r.model('chat')}`) }, 'inference ready');
+  if (groq && env.GROQ_PROBE_TOOLS === 'true') {
+    for (const profile of ['fast', 'reasoning', 'chat'] as const) {
+      if (!(await groq.probeToolCalling(profile)))
+        throw new Error(`the ${profile} model did not produce a tool call in the startup probe`);
+      log.info({ profile }, 'tool-calling probe passed');
     }
   } else
     log.warn('tool-calling support is NOT probed at startup (set GROQ_PROBE_TOOLS=true to verify)');
-  // Shared across workers through Redis: background runs leave part of Groq's budget for the owner's requests, and a
-  // 429 seen by one worker pauses all of them until Groq's retry-after.
-  const rateStore = new RedisRateStore(redisConnectionFromUrl(env.REDIS_URL));
-  const gate = new RateLimitGate(rateStore, {
-    reserve: env.LLM_BACKGROUND_RESERVE,
-    onWait: (i) => log.info(i, 'LLM call waiting for the shared rate budget'),
-  });
-  let core: LlmProvider = new GatedProvider(groq, gate);
-  // Fallback model for when the main models' Groq limits are used up: it has its own budget (and its own gate state).
-  const fbStore = env.GROQ_MODEL_FALLBACK
-    ? new RedisRateStore(redisConnectionFromUrl(env.REDIS_URL), 'alfred:llm:ratelimit:fallback')
-    : undefined;
-  if (env.GROQ_MODEL_FALLBACK && fbStore) {
-    if (
-      env.GROQ_PRICE_FALLBACK_INPUT_PER_MTOK === undefined ||
-      env.GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK === undefined
-    )
-      throw new Error(
-        'GROQ_MODEL_FALLBACK needs GROQ_PRICE_FALLBACK_INPUT_PER_MTOK and GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK',
-      );
-    const fb = env.GROQ_MODEL_FALLBACK;
-    const price = {
-      inputPerMTokUsd: env.GROQ_PRICE_FALLBACK_INPUT_PER_MTOK,
-      outputPerMTokUsd: env.GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK,
-    };
-    const fbGroq = new GroqProvider({
-      apiKey: env.GROQ_API_KEY,
-      models: { fast: fb, reasoning: fb, chat: fb },
-      pricing: { fast: price, reasoning: price, chat: price },
-      timeoutMs: env.GROQ_REQUEST_TIMEOUT_MS,
-    });
-    if ((await fbGroq.validateModels()).some((m) => !m.available))
-      throw new Error(`Groq does not list GROQ_MODEL_FALLBACK=${fb} as an active model`);
-    const fbGate = new RateLimitGate(fbStore, {
-      reserve: env.LLM_BACKGROUND_RESERVE,
-      onWait: (i) => log.info({ ...i, model: fb }, 'LLM call waiting for the shared rate budget'),
-    });
-    core = new FallbackProvider(core, new GatedProvider(fbGroq, fbGate), {
-      primaryBlocked: () => gate.blocked(),
-      onFallback: (i) =>
-        log.warn({ ...i, model: fb }, 'main model rate-limited: using the fallback model'),
-    });
-    log.info({ model: fb }, 'fallback model enabled');
-  }
-  const llm = new RetryingProvider(core, {
-    maxAttempts: 4,
-    baseDelayMs: 500,
-    maxDelayMs: 20_000,
-    // A rate-limit wait must be visible: it looks exactly like a slow model from the outside.
-    onRetry: (i) => log.warn(i, 'LLM call retrying'),
-  });
 
   const tools = new McpToolClient({
     url: env.MCP_SERVER_URL,
@@ -319,8 +232,7 @@ async function main() {
     await Promise.allSettled([
       queue.close(),
       tools.close(),
-      rateStore.close(),
-      fbStore?.close(),
+      ...stores.map((s) => s.close()),
       prisma.$disconnect(),
     ]);
     process.exit(0);

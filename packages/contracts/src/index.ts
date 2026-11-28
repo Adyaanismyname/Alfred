@@ -111,6 +111,12 @@ export type AgentEvent =
       remainingTokens?: number;
       remainingRequests?: number;
       resetTokensMs?: number;
+      /** Which provider answered, those passed over first, and what it reported or was charged. */
+      provider?: string;
+      switches?: Array<{ from: string; reason: string }>;
+      reasoningTokens?: number;
+      cachedInputTokens?: number;
+      neurons?: number;
     }
   | { type: 'llm.failed'; runId: string; kind: string; status?: number; message: string }
   | { type: 'tool.requested'; runId: string; toolCallId: string; tool: string }

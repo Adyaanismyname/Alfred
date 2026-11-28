@@ -533,12 +533,26 @@ export class DiagnosticsController {
       );
 
     const usage = await p.$queryRaw<unknown[]>`
-      SELECT model, count(*)::int AS calls, sum("inputTokens")::int AS "totalIn", sum("outputTokens")::int AS "totalOut",
+      SELECT provider, model, count(*)::int AS calls, sum("inputTokens")::int AS "totalIn", sum("outputTokens")::int AS "totalOut",
              round(avg("inputTokens"))::int AS "avgIn", percentile_cont(0.95) WITHIN GROUP (ORDER BY "inputTokens")::int AS "p95In",
              max("inputTokens")::int AS "maxIn", round(avg("outputTokens"))::int AS "avgOut", max("outputTokens")::int AS "maxOut",
              percentile_cont(0.5) WITHIN GROUP (ORDER BY "latencyMs")::int AS "p50LatencyMs",
              percentile_cont(0.95) WITHIN GROUP (ORDER BY "latencyMs")::int AS "p95LatencyMs"
-      FROM model_usage WHERE at > ${since} GROUP BY model ORDER BY calls DESC`;
+      FROM model_usage WHERE at > ${since} GROUP BY provider, model ORDER BY calls DESC`;
+
+    const switches = await p.$queryRaw<unknown[]>`
+      SELECT s->>'from' AS "from", s->>'reason' AS reason, data->>'provider' AS "answeredBy", count(*)::int AS n
+      FROM task_events, jsonb_array_elements(data->'switches') s
+      WHERE type = 'agent.llm' AND at > ${since} AND jsonb_typeof(data->'switches') = 'array'
+      GROUP BY 1, 2, 3 ORDER BY n DESC`;
+
+    // Counted per call attempt by every worker, failed ones included; resets with the UTC day.
+    const providersToday = (await this.s.inference?.().catch(() => null))?.map((r) => ({
+      ...r,
+      ...(r.today.neuronLimit !== undefined
+        ? { neuronsRemaining: Math.max(0, r.today.neuronLimit - (r.today.neurons ?? 0)) }
+        : {}),
+    }));
 
     const runs = await p.$queryRaw<unknown[]>`
       SELECT profile, status::text AS status, count(*)::int AS n, round(avg(iterations)::numeric, 1)::float AS "avgIterations",
@@ -589,6 +603,8 @@ export class DiagnosticsController {
       windowHours: q.hours,
       note: 'Latency per call (model_usage) excludes time spent waiting between retries; see events.totalWaitedMs. Rate-limit and retry fields exist only for calls made after this endpoint shipped.',
       modelUsage: rows(usage),
+      providerSwitches: rows(switches),
+      providersToday: providersToday ?? null,
       runs: rows(runs),
       runFailures: rows(failures),
       whatsappStagesMs: rows(stages).map((r) =>
@@ -650,6 +666,24 @@ export class LatencyDiagnosticsController {
       q.from,
       q.to,
     );
+    // The same totals split by whether any call of the run had to pass a provider over.
+    const failover = await p.$queryRawUnsafe<unknown[]>(
+      `WITH per_run AS (
+        SELECT r.id, min(cm."receivedAt") AS first_in, o."sentAt" AS sent,
+               EXISTS (SELECT 1 FROM task_events e WHERE e."taskId" = t.id AND e.type = 'agent.llm'
+                       AND jsonb_typeof(e.data->'switches') = 'array') AS switched
+        FROM agent_runs r
+        JOIN channel_messages cm ON cm."runId" = r.id
+        JOIN tasks t ON t."runId" = r.id
+        JOIN channel_outbound o ON o."dedupeKey" = 'run:' || r.id::text || ':' || r.status::text
+        WHERE r.origin = 'whatsapp' AND r.status = 'SUCCEEDED' AND r."createdAt" >= $1 AND r."createdAt" < $2
+        GROUP BY r.id, t.id, o."sentAt")
+      SELECT switched, count(*)::int AS replies,
+        ${ms('first_in', 'sent')} AS "totalP50Ms", ${ms('first_in', 'sent', 0.95)} AS "totalP95Ms"
+      FROM per_run WHERE sent IS NOT NULL GROUP BY switched ORDER BY switched`,
+      q.from,
+      q.to,
+    );
     // Reminders, briefings, alerts: from when they were due (created or deferred to) to handed to WhatsApp.
     const notes = await p.$queryRawUnsafe<unknown[]>(
       `SELECT count(*)::int AS delivered,
@@ -679,6 +713,12 @@ export class LatencyDiagnosticsController {
       to: q.to.toISOString(),
       note: 'Production traffic only (real WhatsApp, real model). Compare a window before a deploy with one after it.',
       whatsappReplies: fix(replies)[0],
+      whatsappRepliesByFailover: (failover as Array<Record<string, unknown>>).map((r) => ({
+        switchedProvider: r.switched,
+        replies: num(r.replies),
+        totalP50Ms: num(r.totalP50Ms),
+        totalP95Ms: num(r.totalP95Ms),
+      })),
       notifications: fix(notes)[0],
       messageGaps: fix(gaps)[0],
     };

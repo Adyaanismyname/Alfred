@@ -18,6 +18,8 @@ export interface RateLimitState {
   limitRequests?: number;
   remainingRequests?: number;
   requestsResetAt?: number;
+  /** Consecutive provider failures (circuit breaker). */
+  failures?: number;
 }
 
 /** Where the state lives: Redis across workers (task-engine RedisRateStore), memory for one process and tests. */
@@ -88,7 +90,6 @@ export class RateLimitGate {
   async admit(priority: LlmPriority, req: LlmRequest, signal?: AbortSignal): Promise<number> {
     const now = this.o.now ?? Date.now;
     const sleep = this.o.sleep ?? sleepFor;
-    const reserve = this.o.reserve ?? 0.3;
     const cap =
       priority === 'interactive'
         ? (this.o.maxInteractiveWaitMs ?? 20_000)
@@ -98,24 +99,7 @@ export class RateLimitGate {
     for (;;) {
       const s = await this.store.read();
       const t = now();
-      let until = s.cooldownUntil ?? 0;
-      let reason: 'cooldown' | 'reserve' = 'cooldown';
-      if (priority === 'background') {
-        const low = (rem?: number, lim?: number, reset?: number, cost = 1) =>
-          rem !== undefined &&
-          lim !== undefined &&
-          reset !== undefined &&
-          reset > t &&
-          rem - cost < lim * reserve;
-        for (const [rem, lim, reset, cost] of [
-          [s.remainingTokens, s.limitTokens, s.tokensResetAt, need],
-          [s.remainingRequests, s.limitRequests, s.requestsResetAt, 1],
-        ] as const)
-          if (low(rem, lim, reset, cost) && reset! > until) {
-            until = reset!;
-            reason = 'reserve';
-          }
-      }
+      const { until, reason } = this.until(s, t, priority, need);
       if (until <= t || t - start >= cap) {
         await this.store.spend(need);
         return t - start;
@@ -126,9 +110,55 @@ export class RateLimitGate {
     }
   }
 
-  /** True while the provider is in a cooldown it imposed (a 429 seen by any worker). */
-  async blocked(): Promise<boolean> {
-    return ((await this.store.read()).cooldownUntil ?? 0) > (this.o.now ?? Date.now)();
+  /** Background calls also wait for the reset rather than dip into the reserved share of the budget. */
+  private until(s: RateLimitState, t: number, priority: LlmPriority, need: number) {
+    let until = s.cooldownUntil ?? 0;
+    let reason: 'cooldown' | 'reserve' = 'cooldown';
+    if (priority === 'background') {
+      const reserve = this.o.reserve ?? 0.3;
+      const low = (rem?: number, lim?: number, reset?: number, cost = 1) =>
+        rem !== undefined &&
+        lim !== undefined &&
+        reset !== undefined &&
+        reset > t &&
+        rem - cost < lim * reserve;
+      for (const [rem, lim, reset, cost] of [
+        [s.remainingTokens, s.limitTokens, s.tokensResetAt, need],
+        [s.remainingRequests, s.limitRequests, s.requestsResetAt, 1],
+      ] as const)
+        if (low(rem, lim, reset, cost) && reset! > until) {
+          until = reset!;
+          reason = 'reserve';
+        }
+    }
+    return { until, reason };
+  }
+
+  /**
+   * How long until the provider is expected to accept this call (0 = now): a cooldown, a reported budget too small
+   * for the input, or for background calls the reserve. Only a router asks; `admit` decides what actually waits.
+   */
+  async delayMs(priority: LlmPriority, req: LlmRequest): Promise<number> {
+    const s = await this.store.read();
+    const t = (this.o.now ?? Date.now)();
+    const input = estimate(req) - req.maxOutputTokens;
+    let { until } = this.until(s, t, priority, estimate(req));
+    if (s.remainingTokens !== undefined && s.remainingTokens < input)
+      until = Math.max(until, s.tokensResetAt ?? 0);
+    if (s.remainingRequests !== undefined && s.remainingRequests < 1)
+      until = Math.max(until, s.requestsResetAt ?? 0);
+    return Math.max(0, until - t);
+  }
+
+  /** The provider failed (not a rate limit): leave it alone for 15 s, doubling to at most 5 minutes. */
+  async failed(): Promise<void> {
+    const failures = ((await this.store.read()).failures ?? 0) + 1;
+    await this.store.write({ failures });
+    await this.cooldown(Math.min(15_000 * 2 ** (failures - 1), 300_000));
+  }
+
+  async succeeded(): Promise<void> {
+    if ((await this.store.read()).failures) await this.store.write({ failures: 0 });
   }
 
   /** The provider's headers after a response: the real remaining budget. */
@@ -147,7 +177,7 @@ export class RateLimitGate {
 
   /**
    * A 429: every worker pauses until the provider's retry-after (a daily limit can mean an hour; waits stay capped by
-   * maxInteractiveWaitMs / maxBackgroundWaitMs, and a FallbackProvider routes around it meanwhile).
+   * maxInteractiveWaitMs / maxBackgroundWaitMs, and a FailoverProvider routes around it meanwhile).
    */
   async cooldown(retryAfterMs: number): Promise<void> {
     const until = (this.o.now ?? Date.now)() + Math.min(Math.max(retryAfterMs, 1000), 3_600_000);

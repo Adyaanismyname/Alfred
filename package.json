@@ -19,6 +19,7 @@
     "eval": "pnpm --filter @alfred/evals eval",
     "whatsapp:link": "node scripts/whatsapp-link.mjs",
     "eval:live": "vitest run -c vitest.live.config.ts",
+    "eval:providers": "EVAL_PROVIDERS=1 vitest run -c vitest.live.config.ts tests/live/providers.eval.ts",
     "lms:check": "tsx apps/mcp-server/src/lms-check.ts",
     "bench": "vitest run -c vitest.bench.config.ts"
   },

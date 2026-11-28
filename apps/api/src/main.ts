@@ -15,7 +15,13 @@ import { createPrisma } from '@alfred/database';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService, OpenAiCompatibleEmbeddings } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
-import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
+import {
+  ApprovalService,
+  redisConnectionFromUrl,
+  RedisUsageStore,
+  RunService,
+  TaskService,
+} from '@alfred/task-engine';
 import { AppModule } from './app.module.js';
 import { mcpGoogleAdmin } from './services.js';
 
@@ -40,6 +46,7 @@ async function bootstrap() {
   });
 
   const tasks = new TaskService(prisma);
+  const usage = new RedisUsageStore(redisConnectionFromUrl(env.REDIS_URL));
   const embedder = emb.EMBEDDINGS_BASE_URL
     ? new OpenAiCompatibleEmbeddings({
         baseUrl: emb.EMBEDDINGS_BASE_URL,
@@ -58,6 +65,7 @@ async function bootstrap() {
     }),
     memories: new MemoryService(prisma, { embedder, onWarn: (m, c) => log.warn(c, m) }),
     conversations: new ConversationService(prisma),
+    inference: () => usage.snapshot(),
     google: mcpGoogleAdmin(env.MCP_SERVER_URL, env.MCP_AUTH_TOKEN),
   };
 
@@ -98,7 +106,7 @@ async function bootstrap() {
   const shutdown = async (sig: string) => {
     log.info({ sig }, 'shutting down');
     await app.close();
-    await Promise.allSettled([prisma.$disconnect(), redis.quit(), gateway.close()]);
+    await Promise.allSettled([prisma.$disconnect(), redis.quit(), usage.close(), gateway.close()]);
     process.exit(0);
   };
   for (const s of ['SIGTERM', 'SIGINT'] as const) process.once(s, () => void shutdown(s));
