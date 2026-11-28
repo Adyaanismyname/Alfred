@@ -52,3 +52,5 @@ CMD ["node", "dist/main.js"]
 # ---- cli-runtime: the cli-runner app plus gh (root-owned, not writable by the unprivileged user) ----
 FROM runtime AS cli-runtime
 COPY --from=gh /usr/local/bin/gh /usr/local/bin/gh
+# gh is a Go binary: it verifies TLS against the system CA store, which the slim Node image lacks (Node bundles its own).
+COPY --from=gh /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
