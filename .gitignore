@@ -16,3 +16,4 @@ eval-results
 
 # local, machine-specific (your Alfred URL)
 .alfred-url
+vitest.json

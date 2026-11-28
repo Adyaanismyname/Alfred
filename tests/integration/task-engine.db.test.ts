@@ -266,7 +266,8 @@ dbDescribe('task engine (real Postgres)', () => {
         await gate;
         return { status: 'succeeded' as const };
       });
-      const first = runner({ t: slow }, 'w-slow').process(task.id);
+      // beat slower than one reaper pass: at 20 ms a loaded machine landed a beat inside every pass
+      const first = runner({ t: slow }, 'w-slow', { heartbeatMs: 500 }).process(task.id);
       // wait for the real condition (claimed), not a fixed delay: a loaded machine made 30 ms too short
       for (let i = 0; i < 200 && (await status(task.id)) !== 'RUNNING'; i++)
         await new Promise((r) => setTimeout(r, 10));
@@ -283,7 +284,7 @@ dbDescribe('task engine (real Postgres)', () => {
         requeued = (await reaper.recoverStale()).requeued;
       }
       expect(requeued).toBe(1);
-      await new Promise((r) => setTimeout(r, 150)); // several heartbeat ticks: w-slow notices it lost the lease
+      await new Promise((r) => setTimeout(r, 700)); // past one heartbeat: w-slow notices it lost the lease
       release();
       await first;
       expect(await status(task.id)).toBe('QUEUED'); // w-slow did not mark it SUCCEEDED
