@@ -8,6 +8,9 @@ const PREFIX: Array<[string, Domain]> = [
   ['lms_', 'academic'],
   ['calendar_', 'calendar'],
   ['coding_', 'coding'],
+  // What a command printed. Not cli_list / cli_search / cli_help: those return manuals, not the owner's data.
+  ['cli_execute', 'coding'],
+  ['cli_read_output', 'coding'],
 ];
 export const domainOfTool = (tool: string): Domain | null =>
   PREFIX.find(([p]) => tool.startsWith(p))?.[1] ?? null;
@@ -113,7 +116,8 @@ export class EvidenceLedger {
       write: write ?? e.sideEffect,
       id: id ?? this.nextId(),
       text,
-      domain: domainOfTool(e.tool),
+      // A command that ran and exited with an error reports it as data (`ok: false`): it proves nothing.
+      domain: (data as { ok?: unknown } | null)?.ok === false ? null : domainOfTool(e.tool),
     };
     this.items.push(ev);
     if (ev.ok) arrayLengths(data, this.lengths);

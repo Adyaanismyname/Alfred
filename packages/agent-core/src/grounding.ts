@@ -35,7 +35,7 @@ const CLAIMS: Record<Domain, { regex: RegExp; needs: string }> = {
   coding: {
     regex:
       /\b(coding task|pull request|\bPR\b|diff|test results?|tests? (pass|fail)|build (passed|failed)|commit|branch)\b/i,
-    needs: 'a successful coding_* tool result',
+    needs: 'a successful cli_execute (or coding_*) result',
   },
 };
 

@@ -489,3 +489,20 @@ describe('chat rendering does not repeat itself', () => {
     expect(text).not.toMatch(/done, and I checked|I ran/i);
   });
 });
+
+describe('command output as evidence', () => {
+  const claim = 'Your latest commit is in owner/repo.';
+  const codes = (tool: string, data: unknown) => {
+    const l = new EvidenceLedger();
+    ev(l, tool, data);
+    return checkPlain(claim, ctx(l)).map((v) => v.code);
+  };
+
+  it('a successful command supports statements about commits; failed ones and manuals do not', () => {
+    expect(codes('cli_execute', { ok: true, stdout: 'owner/repo' })).toEqual([]);
+    expect(codes('cli_read_output', { text: 'owner/repo' })).toEqual([]);
+    expect(codes('cli_execute', { ok: false, stderr: 'x509' })).toEqual(['no_evidence_for_domain']);
+    expect(codes('cli_search', { hits: [] })).toEqual(['no_evidence_for_domain']);
+    expect(codes('cli_help', { usage: 'gh search commits' })).toEqual(['no_evidence_for_domain']);
+  });
+});
