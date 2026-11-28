@@ -21,6 +21,7 @@ import {
   TaskRunner,
   TaskService,
 } from '@alfred/task-engine';
+import { Outbox, Settler } from '@alfred/whatsapp';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { dbDescribe, resetDb, testPrisma } from '../helpers/db.js';
 
@@ -455,6 +456,44 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
     t = await taskOf(s.taskId);
     expect(t.status).toBe('SUCCEEDED');
     expect(t.attemptCount).toBe(2);
+  });
+
+  it('a run that stays rate-limited ends FAILED and the owner is told it is only the rate limit', async () => {
+    const limited = { error: new LlmError('rl', 'rate_limit') };
+    const w = world([limited, limited, limited]);
+    const s = await start();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await prisma.task.update({ where: { id: s.taskId }, data: { availableAt: new Date() } });
+      await w.runner.process(s.taskId);
+    }
+    expect((await taskOf(s.taskId)).status).toBe('FAILED');
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: s.runId } })).toMatchObject({
+      status: 'FAILED',
+      failureReason: 'llm_rate_limit',
+    });
+    // queueing a message only needs the database; nothing is sent
+    const outbox = new Outbox({ prisma } as ConstructorParameters<typeof Outbox>[0]);
+    await new Settler(prisma, outbox, { origins: ['api'] }).tick();
+    expect((await prisma.channelOutbound.findFirstOrThrow()).text).toMatch(/Nothing's broken/);
+  });
+
+  it('a worker lost on the last attempt ends the run, so it is reported', async () => {
+    const w = world([]);
+    const s = await start();
+    await prisma.task.update({
+      where: { id: s.taskId },
+      data: {
+        status: 'RUNNING',
+        workerId: 'dead',
+        heartbeatAt: new Date(Date.now() - 3_600_000),
+        attemptCount: 3,
+      },
+    });
+    expect((await w.reaper.recoverStale()).failed).toBe(1);
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: s.runId } })).toMatchObject({
+      status: 'FAILED',
+      failureReason: 'internal_error',
+    });
   });
 
   it('an auth failure is not retried', async () => {

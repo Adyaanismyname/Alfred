@@ -1,5 +1,5 @@
 import type { Prisma } from '@alfred/database';
-import { type PrismaClient, type Task, type TaskStatus } from '@alfred/database';
+import { type PrismaClient, type RunStatus, type Task, type TaskStatus } from '@alfred/database';
 import { canTransition, InvalidTransitionError, TERMINAL_FAILURE } from './state-machine.js';
 
 export type Tx = Prisma.TransactionClient;
@@ -83,9 +83,31 @@ export class TaskService {
       }
       if (to === 'SUCCEEDED') await this.releaseDependents(tx, taskId);
       if (TERMINAL_FAILURE.includes(to)) await this.cancelDependents(tx, taskId);
+      await this.endRun(tx, taskId, to);
       return true;
     };
     return opts.tx ? run(opts.tx) : this.prisma.$transaction(run);
+  }
+
+  /**
+   * A task that gives up (retries exhausted, timeout, dead worker) must end its agent run too: the owner only hears
+   * about runs that ended. A run its handler already ended is left alone.
+   */
+  private async endRun(tx: Tx, taskId: string, to: TaskStatus) {
+    if (to !== 'FAILED' && to !== 'TIMED_OUT' && to !== 'RECONCILIATION_REQUIRED') return;
+    const open: RunStatus[] = ['CREATED', 'QUEUED', 'RUNNING'];
+    // on a timeout the aborted handler has already written CANCELLED
+    if (to === 'TIMED_OUT') open.push('CANCELLED');
+    const where = { task: { is: { id: taskId } }, status: { in: open } };
+    if (to === 'RECONCILIATION_REQUIRED') {
+      await tx.agentRun.updateMany({ where, data: { status: to } });
+      return;
+    }
+    await tx.agentRun.updateMany({
+      where: to === 'TIMED_OUT' ? where : { ...where, failureReason: null },
+      data: { failureReason: to === 'TIMED_OUT' ? 'timeout' : 'internal_error' },
+    });
+    await tx.agentRun.updateMany({ where, data: { status: 'FAILED', finishedAt: new Date() } });
   }
 
   /** Return a task to the queue, optionally not before `delayMs` from now (retry backoff). */

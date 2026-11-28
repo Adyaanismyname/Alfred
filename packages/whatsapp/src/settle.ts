@@ -14,7 +14,6 @@ export interface SettleOptions {
 }
 
 const FAIL_TEXT: Record<string, string> = {
-  llm_rate_limit: 'the language model is rate-limiting me',
   llm_timeout: 'the language model timed out',
   llm_server: 'the language model had a server error',
   llm_connection: 'I could not reach the language model',
@@ -22,6 +21,7 @@ const FAIL_TEXT: Record<string, string> = {
   llm_auth: "my model key isn't being accepted",
   llm_invalid_response: "the model sent back something I couldn't read",
   internal_error: 'I hit an internal error',
+  timeout: 'it took too long',
 };
 
 /**
@@ -113,6 +113,9 @@ export class Settler {
       } else if (r.status === 'RECONCILIATION_REQUIRED')
         text =
           "I started something but lost track of whether it actually went through, so I didn't try it again. Can you check and tell me?";
+      else if (!r.limitHit && r.failureReason === 'llm_rate_limit')
+        text =
+          "Nothing's broken, the language model is just rate-limiting me, so I couldn't finish that. Ask me again in a bit.";
       else {
         const why = r.limitHit
           ? 'I hit a safety limit before finishing'
