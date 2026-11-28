@@ -54,6 +54,26 @@ export const mcpServerEnv = z.object({
     ),
 });
 
+/**
+ * Google (Gmail) for the MCP server. All four set = Gmail tools on; none set = off. The redirect URI is the API's
+ * public callback, e.g. https://alfred.example.com/v1/integrations/google/callback, registered in Google Cloud.
+ */
+export const googleEnv = z
+  .object({
+    GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+    GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+    GOOGLE_REDIRECT_URI: z.url().optional(),
+    /** `openssl rand -base64 32`. Seals OAuth tokens in Postgres. */
+    CREDENTIAL_ENCRYPTION_KEY: z.string().min(40).optional(),
+  })
+  .refine(
+    (e) =>
+      [e.GOOGLE_CLIENT_ID, e.GOOGLE_CLIENT_SECRET, e.GOOGLE_REDIRECT_URI].every(Boolean) ===
+        [e.GOOGLE_CLIENT_ID, e.GOOGLE_CLIENT_SECRET, e.GOOGLE_REDIRECT_URI].some(Boolean) &&
+      (!e.GOOGLE_CLIENT_ID || Boolean(e.CREDENTIAL_ENCRYPTION_KEY)),
+    'Gmail needs GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI and CREDENTIAL_ENCRYPTION_KEY together',
+  );
+
 /** Optional. Unset = no semantic search (text search still works). Text is sent to this host. */
 export const embeddingsEnv = z
   .object({

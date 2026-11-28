@@ -25,6 +25,22 @@ options are switchable by env and measured by a real-model suite, `pnpm eval:liv
 held-out, outcome-based scoring, 7 variants). The keyword tool router and the rule-heavy prompt were removed. **No real-model
 number exists yet**: the baseline needs a Groq key and about 450k tokens per variant.
 
+## Gmail (2026-11-28; setup and use in [GMAIL.md](./GMAIL.md))
+
+🟡 **Built and tested against a fake Gmail (8 DB-backed tests), never against real Google.**
+
+- Live tools in `mcp-server` (`tools/gmail.ts`): search, unread, read message/thread, drafts (new and reply), send
+  (approval bound to the draft content hash, verified in Sent), schedule (approval of draft + time), list/cancel
+  scheduled. `ScheduledEmailSender` sends due emails at most once (PENDING -> SENDING claim; draft re-checked; unknown
+  outcome -> `UNKNOWN`, never retried) and notifies the owner of every outcome. Migration `20261129150000_scheduled_email`.
+- Connect flow: `POST /v1/integrations/google/connect` (owner token) -> consent URL; public
+  `GET /v1/integrations/google/callback` (single-use state + PKCE). The API forwards to private `/internal/google/*`
+  routes on `mcp-server`, which alone holds the credential key and now joins the `egress` network.
+- Approval previews are wired (`previewTool`): the worker calls the read-only preview tool when a run pauses, and the
+  WhatsApp prompt for an email shows recipients, subject and body (and warns if the draft changed).
+- Not yet: `GoogleOAuthService` itself is still untested (needs a fake token API), important-mail sync/classification,
+  attachments, labels/archive, Calendar. The model's use of these tools has not been measured with `pnpm eval:live`.
+
 ## Reply latency (2026-11-28)
 
 Plumbing around the model was cut without touching authorization, approvals or delivery guarantees (369 tests pass with

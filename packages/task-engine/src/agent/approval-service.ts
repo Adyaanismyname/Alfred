@@ -48,7 +48,8 @@ export class ApprovalService {
   }
 
   /** Idempotent per (run, tool call): a re-run of the handler does not duplicate requests. */
-  async createPending(runId: string, pending: PendingApproval[]) {
+  /** `previews`: toolCallId -> what the owner is shown (from the policy's read-only preview tool). */
+  async createPending(runId: string, pending: PendingApproval[], previews?: Map<string, unknown>) {
     const expiresAt = new Date(Date.now() + (this.o.approvalTtlMs ?? 24 * 3600_000));
     const policyFor = (tool: string) => this.registry.require(tool);
     const out = [];
@@ -65,6 +66,9 @@ export class ApprovalService {
             args: p.args as Prisma.InputJsonValue,
             actionHash: p.actionHash,
             expiresAt,
+            ...(previews?.has(p.toolCallId)
+              ? { preview: previews.get(p.toolCallId) as Prisma.InputJsonValue }
+              : {}),
           },
           update: {}, // never reset a decision that was already made
         }),

@@ -11,6 +11,8 @@ import {
 import type { Logger } from '@alfred/observability';
 import { registerTools, type DemoOutbox } from './tools/index.js';
 import type { AssistantToolDeps } from './tools/assistant.js';
+import type { GmailToolDeps } from './tools/gmail.js';
+import type { GoogleFeature, GoogleOAuthService } from '@alfred/integrations/google';
 import type { MemoryToolDeps } from './tools/memory.js';
 
 export interface McpHttpServerOptions {
@@ -27,6 +29,48 @@ export interface McpHttpServerOptions {
   assistant?: AssistantToolDeps;
   /** Register the demo stubs (default true; the real server sets it from ENABLE_DEMO_TOOLS). */
   demoTools?: boolean;
+  /** Gmail tools plus the private /internal/google/* routes the API uses to connect an account. */
+  google?: { tools: GmailToolDeps; oauth: GoogleOAuthService };
+}
+
+const FEATURES = new Set<GoogleFeature>([
+  'gmail_read',
+  'gmail_compose',
+  'gmail_modify',
+  'calendar_read',
+  'calendar_write',
+]);
+
+/**
+ * Connecting an account happens here, not in the API: only this process holds the credential key and talks to
+ * Google. Same bearer token as /mcp; reachable only on the private network.
+ */
+async function googleRoute(
+  oauth: GoogleOAuthService,
+  path: string,
+  body: Record<string, unknown>,
+): Promise<[number, unknown]> {
+  const str = (k: string) => (typeof body[k] === 'string' ? (body[k] as string) : '');
+  try {
+    if (path === '/internal/google/start') {
+      const features = Array.isArray(body.features)
+        ? body.features.filter((f): f is GoogleFeature => FEATURES.has(f as GoogleFeature))
+        : [];
+      return [200, await oauth.start(features)];
+    }
+    if (path === '/internal/google/complete') {
+      if (!str('state') || !str('code')) return [400, { error: 'state and code are required' }];
+      return [200, await oauth.complete(str('state'), str('code'))];
+    }
+    if (path === '/internal/google/disconnect') {
+      if (!str('accountId')) return [400, { error: 'accountId is required' }];
+      return [200, await oauth.disconnect(str('accountId'))];
+    }
+    return [404, { error: 'not found' }];
+  } catch (e) {
+    // These messages are ours (invalid state, missing refresh token...), never token material.
+    return [400, { error: e instanceof Error ? e.message.slice(0, 300) : 'failed' }];
+  }
 }
 
 function bearerOk(header: string | undefined, token: string): boolean {
@@ -56,6 +100,7 @@ export function createMcpHttpServer(o: McpHttpServerOptions): {
       outbox,
       memory: o.memory,
       assistant: o.assistant,
+      gmail: o.google?.tools,
       demoTools: o.demoTools,
     });
     return s;
@@ -75,7 +120,29 @@ export function createMcpHttpServer(o: McpHttpServerOptions): {
     }
     const host = validateHostHeader(req.headers.host, o.allowedHosts);
     if (!host.ok) return reject(403, 'host not allowed');
-    if (req.url?.split('?')[0] !== '/mcp') return reject(404, 'not found');
+    const path = req.url?.split('?')[0] ?? '';
+    if (o.google && req.method === 'POST' && path.startsWith('/internal/google/')) {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > 16_384) req.destroy();
+        else chunks.push(c);
+      });
+      req.on('end', () => {
+        let body: Record<string, unknown>;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        } catch {
+          return reject(400, 'invalid json');
+        }
+        void googleRoute(o.google!.oauth, path, body).then(([status, out]) =>
+          res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(out)),
+        );
+      });
+      return;
+    }
+    if (path !== '/mcp') return reject(404, 'not found');
     void node(req, res);
   });
 

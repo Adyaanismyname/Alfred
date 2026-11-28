@@ -105,6 +105,7 @@ async function main() {
       maxAgeMinutes: env.WHATSAPP_MAX_MESSAGE_AGE_MINUTES,
       voiceReplies: env.WHATSAPP_VOICE_REPLIES,
       allowVoiceApproval: env.WHATSAPP_ALLOW_VOICE_APPROVAL === 'true',
+      timezone: env.USER_TIMEZONE,
     },
     phone,
   );

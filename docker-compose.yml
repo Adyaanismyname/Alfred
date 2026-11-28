@@ -82,6 +82,10 @@ services:
       EMBEDDINGS_BASE_URL: ${EMBEDDINGS_BASE_URL:-}
       EMBEDDINGS_API_KEY: ${EMBEDDINGS_API_KEY:-}
       EMBEDDINGS_MODEL: ${EMBEDDINGS_MODEL:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -95,7 +99,8 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    networks: [data]
+    # `egress` for Google (Gmail API, OAuth token exchange). It is the only process that holds integration tokens.
+    networks: [data, egress]
     deploy: { resources: { limits: { memory: 384m, cpus: '1.0' } } }
 
   api:
@@ -138,7 +143,7 @@ services:
     networks: [data]
     deploy: { resources: { limits: { memory: 512m, cpus: '1.0' } } }
 
-  # Runs agent tasks from the queue. The ONLY application container with internet egress (Groq).
+  # Runs agent tasks from the queue. Has internet egress for Groq (mcp-server has it for Google).
   agent-worker:
     <<: *hardened
     build: { <<: *build, target: runtime, args: { APP: agent-worker } }
@@ -195,7 +200,7 @@ services:
       timeout: 3s
       retries: 5
       start_period: 20s
-    # Needs the internet for Groq, so it also joins `egress`. Postgres/Redis/MCP stay on `data` only.
+    # Needs the internet for Groq, so it also joins `egress`. Postgres/Redis stay on `data` only.
     networks: [data, egress]
     stop_grace_period: 60s # let in-flight tasks finish; anything cut off is recovered by the reaper
     deploy: { resources: { limits: { memory: 768m, cpus: '1.5' } } }

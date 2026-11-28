@@ -19,6 +19,7 @@
     "@alfred/config": "workspace:*",
     "@alfred/contracts": "workspace:*",
     "@alfred/database": "workspace:*",
+    "@alfred/integrations": "workspace:*",
     "@alfred/memory": "workspace:*",
     "@alfred/observability": "workspace:*",
     "@alfred/permissions": "workspace:*",

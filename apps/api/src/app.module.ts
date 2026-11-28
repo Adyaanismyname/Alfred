@@ -9,6 +9,8 @@ import {
   ApprovalsController,
   DiagnosticsController,
   ConversationsController,
+  GoogleCallbackController,
+  IntegrationsController,
   MemoriesController,
   RunsController,
   TasksController,
@@ -51,6 +53,8 @@ export class AppModule {
         ConversationsController,
         WhatsAppAdminController,
         DiagnosticsController,
+        IntegrationsController,
+        GoogleCallbackController,
       ],
       providers: [
         OwnerGuard,

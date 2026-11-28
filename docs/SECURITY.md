@@ -66,7 +66,9 @@ the agent fetched them for the current task.
   model can still _request_ an action; it then needs your approval, which shows the exact arguments.
 - `RECONCILIATION_REQUIRED` depends on you checking the real system (e.g. the Sent folder).
 - The worker container has internet egress (to reach Groq) and holds the Groq key and approval secret; a
-  compromise of it is the highest-value target. It does not hold OAuth tokens (those arrive with Gmail in M4).
+  compromise of it is the highest-value target. It does not hold OAuth tokens.
+- Gmail OAuth tokens are sealed in Postgres; only `mcp-server` has `CREDENTIAL_ENCRYPTION_KEY`, and it now has egress
+  (to Google). It cannot send an email without an approval grant bound to the draft's content hash.
 
 ## Reporting / rotating
 

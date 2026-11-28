@@ -330,6 +330,9 @@ importers:
       '@alfred/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@alfred/integrations':
+        specifier: workspace:*
+        version: link:../../packages/integrations
       '@alfred/memory':
         specifier: workspace:*
         version: link:../../packages/memory

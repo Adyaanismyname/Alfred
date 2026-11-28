@@ -435,6 +435,7 @@ model IntegrationAccount {
   courses     AcademicCourse[]
   records     AcademicRecord[]
   eventRefs   CalendarEventRef[]
+  scheduled   ScheduledEmail[]
 
   @@unique([provider, externalId])
   @@unique([label])
@@ -848,4 +849,39 @@ model ChannelSession {
 
   @@id([channel, key])
   @@map("channel_sessions")
+}
+
+enum ScheduledEmailStatus {
+  PENDING
+  SENDING
+  SENT
+  CANCELLED
+  /// Not sent, and definitely not: the draft changed or vanished, or Gmail refused it.
+  FAILED
+  /// The send began but its outcome is unknown. Never retried: the owner checks their Sent folder.
+  UNKNOWN
+}
+
+/// A Gmail draft the owner approved for sending at a later time. Gmail's API has no scheduled send, so the
+/// MCP server sends it when due, after re-checking that the draft still has the approved content hash.
+model ScheduledEmail {
+  id          String               @id @default(uuid()) @db.Uuid
+  accountId   String               @db.Uuid
+  draftId     String
+  contentHash String
+  sendAt      DateTime             @db.Timestamptz(3)
+  status      ScheduledEmailStatus @default(PENDING)
+  /// Recipients and subject, for listing without calling Gmail (not the body).
+  to          String[]
+  subject     String
+  messageId   String?
+  error       String?
+  sentAt      DateTime?            @db.Timestamptz(3)
+  createdAt   DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime             @updatedAt @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([status, sendAt])
+  @@map("scheduled_emails")
 }
