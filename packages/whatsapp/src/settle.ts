@@ -30,6 +30,7 @@ const FAIL_TEXT: Record<string, string> = {
 export class Settler {
   private timer: NodeJS.Timeout | undefined;
   private busy = false;
+  private again = false;
   constructor(
     private readonly prisma: PrismaClient,
     private readonly outbox: Outbox,
@@ -138,14 +139,24 @@ export class Settler {
     return (await this.prisma.channelMessage.count({ where: { runId, viaVoice: true } })) > 0;
   }
 
+  /** Scan now (a NOTIFY said a run or approval changed). A wake-up during a scan triggers one more scan. */
+  async wake(): Promise<void> {
+    if (this.busy) return void (this.again = true);
+    this.busy = true;
+    try {
+      do {
+        this.again = false;
+        await this.tick();
+      } while (this.again);
+    } catch (e) {
+      this.log?.error({ err: String(e) }, 'settle failed');
+    } finally {
+      this.busy = false;
+    }
+  }
+
   start(everyMs = 2000) {
-    this.timer = setInterval(() => {
-      if (this.busy) return;
-      this.busy = true;
-      this.tick()
-        .catch((e) => this.log?.error({ err: String(e) }, 'settle failed'))
-        .finally(() => (this.busy = false));
-    }, everyMs);
+    this.timer = setInterval(() => void this.wake(), everyMs);
     this.timer.unref?.();
   }
   stop() {

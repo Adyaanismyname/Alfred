@@ -25,8 +25,6 @@ export interface OutboxOptions {
   perMinute?: number;
   maxAttempts?: number;
   chunkChars?: number;
-  /** Show "typing…" for a moment before a text reply. */
-  typing?: boolean;
   /** Longest text that is also spoken when a voice reply is wanted. */
   voiceMaxChars?: number;
 }
@@ -42,7 +40,6 @@ export interface OutboxDeps {
   /** A message was given up on after repeated failures. */
   onGiveUp?: (row: ChannelOutbound) => void;
   now?: () => Date;
-  sleep?: (ms: number) => Promise<void>;
   random?: () => number;
 }
 
@@ -64,15 +61,16 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
 export class Outbox {
   private timer: NodeJS.Timeout | undefined;
   private busy = false;
+  private again = false;
+  private stopped = false;
+  private wake: NodeJS.Timeout | undefined;
   private lastSendAt = 0;
   private readonly now: () => Date;
-  private readonly sleep: (ms: number) => Promise<void>;
   constructor(
     private readonly d: OutboxDeps,
     private readonly o: OutboxOptions = {},
   ) {
     this.now = d.now ?? (() => new Date());
-    this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
   async enqueueText(key: string, text: string, e: EnqueueOptions): Promise<number> {
@@ -93,6 +91,7 @@ export class Outbox {
       })),
       skipDuplicates: true,
     });
+    if (r.count) this.kick();
     return r.count;
   }
 
@@ -115,7 +114,35 @@ export class Outbox {
       ],
       skipDuplicates: true,
     });
+    if (r.count) this.kick();
     return r.count;
+  }
+
+  /**
+   * Drain now instead of on the next poll. Only once started (tests drive `tick` by hand). Keeps going while there is
+   * something to send, waiting out the pacing gap between messages; the interval remains the fallback.
+   */
+  kick(delayMs = 0) {
+    if (!this.timer || this.stopped) return;
+    clearTimeout(this.wake);
+    this.wake = setTimeout(() => {
+      if (this.busy) return void (this.again = true);
+      this.busy = true;
+      this.tick()
+        .then((r) => {
+          if (r === 'sent' || r === 'waiting')
+            this.kick(Math.max(50, this.lastSendAt + (this.o.minGapMs ?? 1500) - Date.now()));
+        })
+        .catch((e) => this.d.log?.error({ err: String(e) }, 'outbox tick failed'))
+        .finally(() => {
+          this.busy = false;
+          if (this.again) {
+            this.again = false;
+            this.kick();
+          }
+        });
+    }, delayMs);
+    this.wake.unref?.();
   }
 
   /** Send at most one message. */
@@ -208,15 +235,11 @@ export class Outbox {
         );
       }
     }
-    if (this.o.typing !== false && t.setTyping) {
-      await t.setTyping(chat, true).catch(() => undefined);
-      await this.sleep(Math.min(1500, 30 * text.length));
-    }
+    // No typing pause: "typing…" is already on from the moment the run was dispatched (inbox).
     try {
       return await t.sendText(chat, text, { replyToId: row.replyToId ?? undefined });
     } finally {
-      if (this.o.typing !== false && t.setTyping)
-        await t.setTyping(chat, false).catch(() => undefined);
+      void t.setTyping?.(chat, false)?.catch(() => undefined);
     }
   }
 
@@ -231,6 +254,8 @@ export class Outbox {
     this.timer.unref?.();
   }
   stop() {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    clearTimeout(this.wake);
   }
 }

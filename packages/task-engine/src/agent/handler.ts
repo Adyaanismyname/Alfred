@@ -1,5 +1,6 @@
 import {
   buildCatalog,
+  currentTimeLine,
   defaultSystemPrompt,
   runAgent,
   type AgentOutcome,
@@ -136,17 +137,18 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
     async run(ctx): Promise<HandlerOutcome> {
       const runId = (ctx.task.payload as { runId: string }).runId;
       const run = await d.prisma.agentRun.findUniqueOrThrow({ where: { id: runId } });
-      await d.prisma.agentRun.update({
-        where: { id: runId },
-        data: { status: 'RUNNING', startedAt: run.startedAt ?? new Date() },
-      });
-
       // A side-effecting call that began in an earlier invocation may or may not have happened.
       // Do not consult the LLM, re-ask for approval or execute anything: a human must reconcile.
-      const unresolved = await d.prisma.toolCall.updateMany({
-        where: { runId, sideEffect: true, status: { in: ['RUNNING', 'UNKNOWN_OUTCOME'] } },
-        data: { status: 'UNKNOWN_OUTCOME', outcome: 'unknown_outcome' },
-      });
+      const [, unresolved] = await Promise.all([
+        d.prisma.agentRun.update({
+          where: { id: runId },
+          data: { status: 'RUNNING', startedAt: run.startedAt ?? new Date() },
+        }),
+        d.prisma.toolCall.updateMany({
+          where: { runId, sideEffect: true, status: { in: ['RUNNING', 'UNKNOWN_OUTCOME'] } },
+          data: { status: 'UNKNOWN_OUTCOME', outcome: 'unknown_outcome' },
+        }),
+      ]);
       if (unresolved.count > 0) {
         await d.prisma.agentRun.update({
           where: { id: runId },
@@ -158,12 +160,17 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
         };
       }
 
-      let prior = await store.load(runId);
+      const [stored, { grants, rejectedToolCallIds }] = await Promise.all([
+        store.load(runId),
+        d.approvals.decisionsFor(runId),
+      ]);
+      let prior = stored;
       if (prior.length === 0) {
         prior = await buildInitialMessages(d, run.conversationId);
-        for (const [i, m] of prior.entries()) await store.append(runId, i, m);
+        await store.appendAll(runId, prior);
       }
-      const { grants, rejectedToolCallIds } = await d.approvals.decisionsFor(runId);
+      // Telemetry rows are written off the critical path and awaited once, before the run's outcome is recorded.
+      const telemetry: Promise<void>[] = [];
 
       const outcome = await runAgent(
         {
@@ -194,9 +201,12 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           signal: ctx.signal,
           journal: new PrismaRunJournal(d.prisma, runId),
           onMessage: (m, i) => store.append(runId, i, m),
-          onEvent: (e) => recordEvent(d, ctx, e),
+          onEvent: (e) => void telemetry.push(recordEvent(d, ctx, e)),
         },
       );
+      for (const r of await Promise.allSettled(telemetry))
+        if (r.status === 'rejected')
+          d.log?.warn({ err: String(r.reason) }, 'telemetry write failed');
 
       const base = {
         // 'fast' may have been promoted to 'reasoning'; a resumed run must not fall back to the weaker model
@@ -211,19 +221,20 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
 
       switch (outcome.status) {
         case 'completed': {
-          await d.prisma.agentRun.update({
-            where: { id: runId },
-            data: { ...base, finishedAt: new Date() },
-          });
-          if (run.conversationId) {
+          // The reply must exist before the run reads as SUCCEEDED: the WhatsApp settler sends it on that status.
+          if (run.conversationId)
             await d.conversations.append(
               run.conversationId,
               'ASSISTANT',
               outcome.text || '(no response)',
               runId,
             );
-            await compactBestEffort(d, run.conversationId);
-          }
+          await d.prisma.agentRun.update({
+            where: { id: runId },
+            data: { ...base, finishedAt: new Date() },
+          });
+          // Not awaited: an LLM summary must not hold this worker slot. Best effort and idempotent.
+          if (run.conversationId) void compactBestEffort(d, run.conversationId);
           return { status: 'succeeded', result: { runId } };
         }
         case 'waiting_approval': {
@@ -280,31 +291,37 @@ async function buildInitialMessages(
   d: AgentHandlerDeps,
   conversationId: string | null,
 ): Promise<LlmMessage[]> {
-  const facts = await d.memories.confirmedContext();
-  const conv = conversationId
-    ? await d.conversations.buildContext(conversationId, d.historyChars ?? 12_000)
-    : { summary: null, messages: [] };
-  const known = renderKnownFacts(facts, conv.summary);
   const arch = d.architecture ?? {};
-  const actions = arch.recentActions
-    ? await recentActionsContext(d.prisma, d.registry, d.timezone)
-    : '';
-  let catalog = '';
-  if (arch.toolMode === 'catalog') {
-    const offered = (await d.tools.listTools()).flatMap((t) => {
-      const p = d.registry.get(t.name);
-      return p && p.risk !== 'restricted' ? [{ name: t.name, description: p.description }] : [];
-    });
-    catalog = buildCatalog(offered);
-  }
+  const [facts, conv, actions, catalog] = await Promise.all([
+    d.memories.confirmedContext(),
+    conversationId
+      ? d.conversations.buildContext(conversationId, d.historyChars ?? 12_000)
+      : { summary: null, messages: [] },
+    arch.recentActions ? recentActionsContext(d.prisma, d.registry, d.timezone) : '',
+    arch.toolMode === 'catalog'
+      ? d.tools.listTools().then((tools) =>
+          buildCatalog(
+            tools.flatMap((t) => {
+              const p = d.registry.get(t.name);
+              return p && p.risk !== 'restricted'
+                ? [{ name: t.name, description: p.description }]
+                : [];
+            }),
+          ),
+        )
+      : '',
+  ]);
+  const known = renderKnownFacts(facts, conv.summary);
   const system = [
     defaultSystemPrompt(d.timezone, new Date(), d.persona, {
       answerMode: arch.answerMode,
+      time: false,
     }),
     d.styleNote,
     catalog,
-    actions,
     known,
+    actions,
+    currentTimeLine(d.timezone, new Date()),
   ]
     .filter(Boolean)
     .join('\n\n');

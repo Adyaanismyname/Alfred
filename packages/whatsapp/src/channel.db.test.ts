@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@alfred/database';
+import { listen, NOTIFY_OUTBOX, NOTIFY_RUNS, type PrismaClient } from '@alfred/database';
 import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
-import { dbDescribe, resetDb, testPrisma } from '../../../tests/helpers/db.js';
+import { dbDescribe, resetDb, TEST_DB_URL, testPrisma } from '../../../tests/helpers/db.js';
 import { WhatsAppChannel } from './channel.js';
 import { GroqMedia } from './media/groq.js';
 import { FakeTransport } from './transports/fake.js';
@@ -72,7 +72,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
         owner: '+92 300 1234567',
         quietMs: 0,
         maxWaitMs: 0,
-        outbox: { minGapMs: 0, jitterMs: 0, typing: false },
+        outbox: { minGapMs: 0, jitterMs: 0 },
         ...cfg,
       },
       OWNER,
@@ -505,7 +505,7 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
 
     it('retries a failed send, then gives up loudly without blocking the queue forever', async () => {
       const gaveUp: string[] = [];
-      build({ outbox: { minGapMs: 0, jitterMs: 0, typing: false, maxAttempts: 2 } });
+      build({ outbox: { minGapMs: 0, jitterMs: 0, maxAttempts: 2 } });
       (ch.outbox as unknown as { d: { onGiveUp: (r: { kind: string }) => void } }).d.onGiveUp = (
         r,
       ) => gaveUp.push(r.kind);
@@ -582,6 +582,26 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       ).toBe('BUFFERED');
       await drain();
       expect(tx.sent[0]!.text).toMatch(/lost track/);
+    });
+  });
+  describe('wake-ups', () => {
+    it('a new task and a finished run are announced by NOTIFY, so nothing waits for a poll', async () => {
+      const got: string[] = [];
+      const l = listen(TEST_DB_URL!, [NOTIFY_OUTBOX, NOTIFY_RUNS], (c) => got.push(c));
+      const until = async (pred: () => boolean) => {
+        for (let i = 0; i < 100 && !pred(); i++) await new Promise((r) => setTimeout(r, 20));
+        expect(pred()).toBe(true);
+      };
+      try {
+        await until(() => got.length >= 2); // one call per channel on connect
+        got.length = 0;
+        const { runId } = await runs.start({ message: 'hi', origin: 'whatsapp' });
+        await until(() => got.includes(NOTIFY_OUTBOX));
+        await prisma.agentRun.update({ where: { id: runId }, data: { status: 'SUCCEEDED' } });
+        await until(() => got.includes(NOTIFY_RUNS));
+      } finally {
+        await l.close();
+      }
     });
   });
 });

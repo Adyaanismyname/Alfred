@@ -71,11 +71,21 @@ export function registerTools(
   defineTool(server, deps, {
     name: 'util_calculate',
     title: 'Calculator',
-    input: z.object({ expression: z.string().min(1).max(300) }),
-    output: z.object({ expression: z.string(), value: z.number() }),
+    input: z.object({
+      expression: z.string().min(1).max(300),
+      response_mode: z
+        .enum(['direct', 'continue'])
+        .optional()
+        .describe(
+          '"direct" when the result alone answers the owner (sent as is, no further turn); "continue" (default) when you need it for more reasoning.',
+        ),
+    }),
+    // `answer` is the reply sent verbatim when response_mode is "direct" (see ToolPolicy.directAnswer).
+    output: z.object({ expression: z.string(), value: z.number(), answer: z.string() }),
     handler: async ({ expression }) => {
       try {
-        return { expression, value: calculate(expression) };
+        const value = calculate(expression);
+        return { expression, value, answer: `${expression} = ${value}` };
       } catch (e) {
         if (e instanceof CalcError) throw new ToolInputError(`cannot evaluate: ${e.message}`);
         throw e;

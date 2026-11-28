@@ -55,6 +55,7 @@ export class Inbox {
   private readonly channel: string;
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | undefined;
+  private soon: NodeJS.Timeout | undefined;
   private busy = false;
   constructor(
     private readonly d: InboxDeps,
@@ -110,6 +111,8 @@ export class Inbox {
     void this.d.transport.markRead?.(m.replyTo, [m.id])?.catch(() => undefined);
     try {
       await this.prepare(m, kind);
+      // Act exactly when the quiet period ends instead of on the next poll (+ a margin for DB/process clock skew).
+      this.flushSoon((this.o.quietMs ?? 2000) + 50);
     } catch (e) {
       await this.fail(
         m.id,
@@ -312,7 +315,7 @@ export class Inbox {
       },
     });
     const received = rows.map((r) => r.receivedAt.getTime());
-    const quiet = now - Math.max(...received) >= (this.o.quietMs ?? 4000);
+    const quiet = now - Math.max(...received) >= (this.o.quietMs ?? 2000);
     const waitedTooLong = now - Math.min(...received) >= (this.o.maxWaitMs ?? 20_000);
     const full = rows.length >= (this.o.maxBatch ?? 12);
     if (!((quiet && processing === 0) || waitedTooLong || full)) return 0;
@@ -498,18 +501,29 @@ export class Inbox {
     });
   }
 
+  private tick() {
+    if (this.busy) return;
+    this.busy = true;
+    this.flush()
+      .catch((e) => this.d.log?.error({ err: String(e) }, 'inbox flush failed'))
+      .finally(() => (this.busy = false));
+  }
+
+  /** Only once started (tests call `flush` by hand); the 1 s interval stays as the fallback. */
+  private flushSoon(ms: number) {
+    if (!this.timer) return;
+    clearTimeout(this.soon);
+    this.soon = setTimeout(() => this.tick(), ms);
+    this.soon.unref?.();
+  }
+
   start() {
-    const tick = () => {
-      if (this.busy) return;
-      this.busy = true;
-      this.flush()
-        .catch((e) => this.d.log?.error({ err: String(e) }, 'inbox flush failed'))
-        .finally(() => (this.busy = false));
-    };
-    this.timer = setInterval(tick, 1000);
+    this.timer = setInterval(() => this.tick(), 1000);
     this.timer.unref?.();
   }
   stop() {
     if (this.timer) clearInterval(this.timer);
+    clearTimeout(this.soon);
+    this.timer = undefined;
   }
 }

@@ -37,6 +37,7 @@ export function createTaskQueue(connection: ConnectionOptions, name = TASK_QUEUE
 export class OutboxDispatcher {
   private timer: NodeJS.Timeout | undefined;
   private running = false;
+  private again = false;
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -105,19 +106,24 @@ export class OutboxDispatcher {
     });
   }
 
-  start() {
-    const loop = async () => {
-      if (this.running) return;
-      this.running = true;
-      try {
+  /** Deliver now (a NOTIFY said a row was committed). A wake-up during a pass triggers one more pass. */
+  async wake(): Promise<void> {
+    if (this.running) return void (this.again = true);
+    this.running = true;
+    try {
+      do {
+        this.again = false;
         while ((await this.tick()) >= (this.o.batch ?? 50));
-      } catch (e) {
-        this.o.log?.error({ err: String(e) }, 'outbox tick failed');
-      } finally {
-        this.running = false;
-      }
-    };
-    this.timer = setInterval(() => void loop(), this.o.pollMs ?? 1000);
+      } while (this.again);
+    } catch (e) {
+      this.o.log?.error({ err: String(e) }, 'outbox tick failed');
+    } finally {
+      this.running = false;
+    }
+  }
+
+  start() {
+    this.timer = setInterval(() => void this.wake(), this.o.pollMs ?? 1000);
     this.timer.unref?.();
   }
 

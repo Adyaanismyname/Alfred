@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { approvalEnv, baseEnv, databaseEnv, parseEnv, whatsappEnv } from '@alfred/config';
-import { createPrisma } from '@alfred/database';
+import { createPrisma, listen, NOTIFY_RUNS } from '@alfred/database';
 import { CredentialCipher, NotificationDispatcher } from '@alfred/integrations';
 import { createLogger } from '@alfred/observability';
 import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
@@ -139,6 +139,12 @@ async function main() {
   }).listen(env.WHATSAPP_WEBHOOK_PORT, '0.0.0.0');
 
   await channel.start();
+  const wakeups = listen(
+    env.DATABASE_URL,
+    [NOTIFY_RUNS],
+    () => void channel.settler.wake(),
+    (e) => log.warn({ err: String(e) }, 'run LISTEN failed; polling only'),
+  );
   dispatcher.start();
   log.info(
     { provider: transport.name, owners: canonicalId(phone) ? 1 : 0 },
@@ -151,6 +157,7 @@ async function main() {
     stopping = true;
     log.info({ sig }, 'stopping');
     dispatcher.stop();
+    await wakeups.close();
     http.close();
     await channel.stop();
     await prisma.$disconnect();

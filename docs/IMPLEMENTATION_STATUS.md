@@ -25,6 +25,23 @@ options are switchable by env and measured by a real-model suite, `pnpm eval:liv
 held-out, outcome-based scoring, 7 variants). The keyword tool router and the rule-heavy prompt were removed. **No real-model
 number exists yet**: the baseline needs a Groq key and about 450k tokens per variant.
 
+## Reply latency (2026-11-28)
+
+Plumbing around the model was cut without touching authorization, approvals or delivery guarantees (369 tests pass with
+Postgres and Redis). **Not measured on real WhatsApp yet**: compare `GET /v1/diagnostics/llm` stage latency before/after.
+
+- Wake-ups instead of polls: migration `20261129140000_wakeup_notify` adds NOTIFY triggers (new outbox event; run status
+  change; new approval). `listen()` in `@alfred/database` wakes the OutboxDispatcher (agent-worker) and Settler (gateway);
+  the polls remain as fallbacks. The WhatsApp outbox drains as soon as something is enqueued; the inbox flushes exactly
+  when the quiet period ends. `WHATSAPP_QUIET_MS` default 4 s -> 2 s. The pre-send typing pause is gone entirely.
+- Worker: task claim+read is one query; run startup queries run in parallel; the opening context is one `createMany`;
+  telemetry rows (model usage, task events) are written off the critical path and awaited once at the end; conversation
+  compaction no longer holds the worker slot. `CURRENT_TIME` is the last line of the system prompt (cacheable prefix).
+- Fixed: a run was marked SUCCEEDED before its reply was stored, so the settler could send "Done." instead of the answer.
+- `util_calculate` takes `response_mode` (`direct` | `continue`). With `direct`, as the only call in a response, the tool's
+  `answer` is the reply and no further model call is made (gated by `directAnswer` in the manifest). The model chooses;
+  **its choice has not been measured with `pnpm eval:live`**.
+
 ## Single-user + WhatsApp-first assistant (this change; details in [WHATSAPP.md](./WHATSAPP.md))
 
 **Single user by construction.** The `users` table and every `userId` column are gone (migration
