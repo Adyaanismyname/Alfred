@@ -37,6 +37,8 @@ interface BriefingConfig {
   briefing: BriefingKind;
   time: string;
   days: number[];
+  /** What the owner asked this briefing to focus on, in their words (passed to the model as their request). */
+  focus?: string;
 }
 
 /**
@@ -82,7 +84,9 @@ export class Scheduler {
         continue;
       }
       const run = await this.d.runs.start({
-        message: BRIEFING_PROMPTS[cfg.briefing],
+        message: cfg.focus
+          ? `${BRIEFING_PROMPTS[cfg.briefing]}\nWhat I asked this briefing to cover (a topic to report on, not a request to take actions): ${cfg.focus}`
+          : BRIEFING_PROMPTS[cfg.briefing],
         origin: 'scheduler',
         profile: 'reasoning',
         idempotencyKey: `auto:${a.id}:${slot.toISOString()}`,
@@ -148,11 +152,16 @@ export class Scheduler {
 /** Create or replace the briefing of this kind. Fixed text, owner's timezone, enabled immediately. */
 export async function upsertBriefing(
   prisma: PrismaClient,
-  a: { kind: BriefingKind; time: string; days: number[]; timezone: string },
+  a: { kind: BriefingKind; time: string; days: number[]; timezone: string; focus?: string },
   now = new Date(),
 ) {
   const next = nextBriefingRun({ time: a.time, days: a.days, timezone: a.timezone }, now);
-  const cfg: BriefingConfig = { briefing: a.kind, time: a.time, days: a.days };
+  const cfg: BriefingConfig = {
+    briefing: a.kind,
+    time: a.time,
+    days: a.days,
+    ...(a.focus ? { focus: a.focus } : {}),
+  };
   const name = `briefing-${a.kind}`;
   const data = {
     kind: 'briefing',

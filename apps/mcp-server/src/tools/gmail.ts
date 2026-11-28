@@ -87,8 +87,15 @@ function metaView(m: RawMessage, tz: string) {
     snippet: x.snippet,
     unread: x.unread,
     hasAttachments: x.hasAttachments,
+    // Gmail's own signals, as hints for the model to judge importance (it decides, not these).
+    gmailImportant: x.labelIds.includes('IMPORTANT'),
+    gmailCategory: (CATEGORIES.find((c) => x.labelIds.includes(`CATEGORY_${c.toUpperCase()}`)) ??
+      'primary') as (typeof CATEGORIES)[number],
+    bulk: x.hasListUnsubscribe,
   };
 }
+
+const CATEGORIES = ['primary', 'updates', 'promotions', 'social', 'forums'] as const;
 
 const MetaOut = z.object({
   id: z.string(),
@@ -101,6 +108,9 @@ const MetaOut = z.object({
   snippet: z.string(),
   unread: z.boolean(),
   hasAttachments: z.boolean(),
+  gmailImportant: z.boolean().describe("Gmail's own importance guess"),
+  gmailCategory: z.enum(CATEGORIES).describe('Gmail inbox tab'),
+  bulk: z.boolean().describe('Sent to a mailing list (has an unsubscribe header)'),
 });
 
 const DraftOut = z.object({

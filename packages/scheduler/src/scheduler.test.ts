@@ -136,6 +136,28 @@ dbDescribe('scheduler (database-backed)', () => {
     expect(a.nextRunAt!.toISOString()).toBe('2026-11-29T03:00:00.000Z');
   });
 
+  it("passes the owner's focus to the briefing run as a topic", async () => {
+    await upsertBriefing(
+      prisma,
+      {
+        kind: 'morning',
+        time: '09:00',
+        days: [0, 1, 2, 3, 4, 5, 6],
+        timezone: 'Asia/Karachi',
+        focus: 'important emails worth my attention',
+      },
+      clock,
+    );
+    clock = iso('2026-11-28T04:00:30Z');
+    expect(await sched.tick()).toMatchObject({ briefings: 1 });
+    const run = await prisma.agentRun.findFirstOrThrow();
+    const msg = (await prisma.message.findFirstOrThrow({ where: { runId: run.id } })).content;
+    expect(msg.startsWith(BRIEFING_PROMPTS.morning)).toBe(true);
+    expect(msg).toMatch(
+      /cover \(a topic to report on, not a request to take actions\): important emails worth my attention$/,
+    );
+  });
+
   it('skips a slot that is too old instead of running it late', async () => {
     await upsertBriefing(
       prisma,

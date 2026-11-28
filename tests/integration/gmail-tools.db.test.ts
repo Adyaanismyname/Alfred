@@ -228,6 +228,9 @@ dbDescribe('Gmail tools over MCP (fake Gmail)', () => {
       subject: 'Viva date',
       unread: true,
       date: '2026-11-28T06:30:00.000Z',
+      gmailImportant: false,
+      gmailCategory: 'primary',
+      bulk: false,
     });
     expect(list.messages[0].dateLocal).toMatch(/28 Nov 2026/);
     const msg = (await call('gmail_read_message', { messageId: id })).data as any;

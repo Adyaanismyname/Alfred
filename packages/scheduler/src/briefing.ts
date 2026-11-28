@@ -8,7 +8,7 @@ export type BriefingKind = 'morning' | 'evening' | 'weekly';
  */
 export const BRIEFING_PROMPTS: Record<BriefingKind, string> = {
   morning:
-    'Prepare my morning briefing. Use your tools to check what matters today: my open responsibilities (responsibility_list), and anything available about my calendar, important unread email and assignment deadlines. Be brief and concrete, lead with what needs action, and state plainly which sources you could not reach. Report only what the tools returned.',
+    'Prepare my morning briefing. Use your tools to check what matters today: my open responsibilities (responsibility_list), and anything available about my calendar, important unread email and assignment deadlines. Important email means mail I need to act on, decide or know about (a real person writing to me, a deadline, a problem with my accounts I did not cause); routine notifications, newsletters and promotions are not, and checking one more page of mail beats padding the list. Be brief and concrete, lead with what needs action, and state plainly which sources you could not reach. Report only what the tools returned.',
   evening:
     'Prepare my evening wrap-up. Use your tools to list my open responsibilities and anything due tomorrow, and anything that still needs my action. Be brief. State plainly which sources you could not reach. Report only what the tools returned.',
   weekly:
