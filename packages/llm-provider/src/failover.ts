@@ -37,6 +37,8 @@ export interface FailoverOptions {
 /** Failures that say the provider itself is unwell: it is left alone for a growing while. */
 const BREAKS = new Set(['server', 'connection', 'timeout', 'auth', 'invalid_response']);
 
+const EMPTY_REPLY = 'empty_reply';
+
 /**
  * Sends each model call to the first provider, in preference order for that kind of call, that can take it now. It is infrastructure only:
  * the request is never changed, the conversation (with its tool calls and results) travels with every request, and
@@ -147,6 +149,13 @@ export class FailoverProvider implements LlmProvider {
     const who = opts.priority ?? 'interactive';
     try {
       const res = await route.llm.chat(req, opts);
+      // Neither text nor a tool call answers nothing (e.g. a reasoning model that only thought).
+      if (!res.content?.trim() && !res.toolCalls.length)
+        throw new LlmError(
+          `${route.provider} returned an empty reply (${res.finishReason}, ${res.usage.outputTokens} output tokens)`,
+          'invalid_response',
+          { retryable: true, code: EMPTY_REPLY },
+        );
       if (this.routes.length > 1) await gate.succeeded().catch(() => undefined);
       await this.count(id, {
         ok: 1,
@@ -168,7 +177,8 @@ export class FailoverProvider implements LlmProvider {
       if (e instanceof LlmError && e.kind !== 'cancelled') {
         await this.count(id, { [`failed:${e.kind}`]: 1, [who]: 1 });
         // With nowhere else to go, the breaker would only add waiting.
-        if (this.routes.length > 1 && BREAKS.has(e.kind))
+        // One empty reply says nothing about the provider's health: no breaker for it.
+        if (this.routes.length > 1 && BREAKS.has(e.kind) && e.opts.code !== EMPTY_REPLY)
           await gate.failed().catch(() => undefined);
       }
       throw e;
