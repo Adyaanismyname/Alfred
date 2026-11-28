@@ -4,7 +4,7 @@
  * Measures the time the harness itself adds, not the model: inbound message -> reply sent, notification -> sent,
  * another process queueing a WhatsApp message -> sent, a follow-up's due time -> sent, and DB load while idle.
  *
- *   eval "$(./infrastructure/deployment/test-db.sh)"; BENCH=1 npx vitest run tests/bench/eda-latency.test.ts
+ *   eval "$(./infrastructure/deployment/test-db.sh)"; pnpm bench tests/bench/eda-latency.bench.ts
  *
  * Written to run unchanged against older versions too (optional APIs are feature-detected), for before/after.
  */
@@ -35,7 +35,7 @@ import {
 import { FakeTransport, WhatsAppChannel } from '@alfred/whatsapp';
 import { resetDb, TEST_DB_URL, TEST_REDIS_URL, testPrisma } from '../helpers/db.js';
 
-const run = process.env.BENCH && TEST_DB_URL && TEST_REDIS_URL ? describe : describe.skip;
+const run = TEST_DB_URL && TEST_REDIS_URL ? describe : describe.skip;
 const SECRET = 's'.repeat(40);
 const OWNER = '923001234567';
 const log = createLogger({ service: 'bench', level: 'silent' });

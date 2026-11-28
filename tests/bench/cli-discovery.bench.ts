@@ -3,7 +3,7 @@
  * (other CLIs sharing words like list, view, logs, run, pipeline, review). Measures search latency and accuracy, what
  * the CLI tools cost in the model's context, and a scripted multi-step investigation (calls, input size, latency).
  *
- *   eval "$(./infrastructure/deployment/test-db.sh)"; BENCH=1 npx vitest run tests/bench/cli-discovery.test.ts
+ *   eval "$(./infrastructure/deployment/test-db.sh)"; pnpm bench tests/bench/cli-discovery.bench.ts
  */
 import { writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -30,7 +30,7 @@ import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { resetDb, TEST_DB_URL, testPrisma } from '../helpers/db.js';
 import { FakeGhRunner } from '../helpers/fake-gh-runner.js';
 
-const run = process.env.BENCH && TEST_DB_URL ? describe : describe.skip;
+const run = TEST_DB_URL ? describe : describe.skip;
 const log = createLogger({ service: 'bench', level: 'silent' });
 const SECRET = 's'.repeat(40);
 const TOKEN = 't'.repeat(40);

@@ -126,7 +126,7 @@ curl -s -H "authorization: Bearer $API_OWNER_TOKEN" \
 It reports p50/p95 per reply stage (pause, queue, agent, delivery, total), notification delivery, and message gaps.
 It returns no message text. `GET /v1/diagnostics/llm` adds model latency, retries and rate-limit headroom.
 
-## Measured (`BENCH=1 npx vitest run tests/bench/eda-latency.test.ts`, local Docker, scripted model)
+## Measured (`pnpm bench tests/bench/eda-latency.bench.ts`, local Docker, scripted model)
 
 | Path (harness only, no model, typing pause and send pacing off) | Polling (a2133b8) p50 / p95 | Event-driven p50 / p95 |
 | --------------------------------------------------------------- | --------------------------- | ---------------------- |
