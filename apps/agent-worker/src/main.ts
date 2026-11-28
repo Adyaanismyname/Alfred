@@ -23,7 +23,13 @@ import {
 } from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
 import { AcademicScheduler, Scheduler } from '@alfred/scheduler';
-import { GatedProvider, RateLimitGate, RetryingProvider } from '@alfred/llm-provider';
+import {
+  FallbackProvider,
+  GatedProvider,
+  RateLimitGate,
+  RetryingProvider,
+  type LlmProvider,
+} from '@alfred/llm-provider';
 import { GroqProvider } from '@alfred/llm-provider/groq';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
@@ -136,7 +142,44 @@ async function main() {
     reserve: env.LLM_BACKGROUND_RESERVE,
     onWait: (i) => log.info(i, 'LLM call waiting for the shared rate budget'),
   });
-  const llm = new RetryingProvider(new GatedProvider(groq, gate), {
+  let core: LlmProvider = new GatedProvider(groq, gate);
+  // Fallback model for when the main models' Groq limits are used up: it has its own budget (and its own gate state).
+  const fbStore = env.GROQ_MODEL_FALLBACK
+    ? new RedisRateStore(redisConnectionFromUrl(env.REDIS_URL), 'alfred:llm:ratelimit:fallback')
+    : undefined;
+  if (env.GROQ_MODEL_FALLBACK && fbStore) {
+    if (
+      env.GROQ_PRICE_FALLBACK_INPUT_PER_MTOK === undefined ||
+      env.GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK === undefined
+    )
+      throw new Error(
+        'GROQ_MODEL_FALLBACK needs GROQ_PRICE_FALLBACK_INPUT_PER_MTOK and GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK',
+      );
+    const fb = env.GROQ_MODEL_FALLBACK;
+    const price = {
+      inputPerMTokUsd: env.GROQ_PRICE_FALLBACK_INPUT_PER_MTOK,
+      outputPerMTokUsd: env.GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK,
+    };
+    const fbGroq = new GroqProvider({
+      apiKey: env.GROQ_API_KEY,
+      models: { fast: fb, reasoning: fb, chat: fb },
+      pricing: { fast: price, reasoning: price, chat: price },
+      timeoutMs: env.GROQ_REQUEST_TIMEOUT_MS,
+    });
+    if ((await fbGroq.validateModels()).some((m) => !m.available))
+      throw new Error(`Groq does not list GROQ_MODEL_FALLBACK=${fb} as an active model`);
+    const fbGate = new RateLimitGate(fbStore, {
+      reserve: env.LLM_BACKGROUND_RESERVE,
+      onWait: (i) => log.info({ ...i, model: fb }, 'LLM call waiting for the shared rate budget'),
+    });
+    core = new FallbackProvider(core, new GatedProvider(fbGroq, fbGate), {
+      primaryBlocked: () => gate.blocked(),
+      onFallback: (i) =>
+        log.warn({ ...i, model: fb }, 'main model rate-limited: using the fallback model'),
+    });
+    log.info({ model: fb }, 'fallback model enabled');
+  }
+  const llm = new RetryingProvider(core, {
     maxAttempts: 4,
     baseDelayMs: 500,
     maxDelayMs: 20_000,
@@ -277,6 +320,7 @@ async function main() {
       queue.close(),
       tools.close(),
       rateStore.close(),
+      fbStore?.close(),
       prisma.$disconnect(),
     ]);
     process.exit(0);

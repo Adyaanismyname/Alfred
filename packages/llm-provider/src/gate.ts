@@ -126,6 +126,11 @@ export class RateLimitGate {
     }
   }
 
+  /** True while the provider is in a cooldown it imposed (a 429 seen by any worker). */
+  async blocked(): Promise<boolean> {
+    return ((await this.store.read()).cooldownUntil ?? 0) > (this.o.now ?? Date.now)();
+  }
+
   /** The provider's headers after a response: the real remaining budget. */
   async observe(r?: RateLimitInfo): Promise<void> {
     if (!r) return;
@@ -140,9 +145,12 @@ export class RateLimitGate {
     });
   }
 
-  /** A 429: every worker pauses until the provider's retry-after. */
+  /**
+   * A 429: every worker pauses until the provider's retry-after (a daily limit can mean an hour; waits stay capped by
+   * maxInteractiveWaitMs / maxBackgroundWaitMs, and a FallbackProvider routes around it meanwhile).
+   */
   async cooldown(retryAfterMs: number): Promise<void> {
-    const until = (this.o.now ?? Date.now)() + Math.min(Math.max(retryAfterMs, 1000), 120_000);
+    const until = (this.o.now ?? Date.now)() + Math.min(Math.max(retryAfterMs, 1000), 3_600_000);
     const s = await this.store.read();
     if ((s.cooldownUntil ?? 0) < until) await this.store.write({ cooldownUntil: until });
   }
