@@ -317,7 +317,6 @@ services:
       CLI_ALLOW_WRITES: ${CLI_ALLOW_WRITES:-false}
       GH_TOKEN: ${GH_TOKEN:-}
     tmpfs: ['/tmp:size=64m,mode=1777']
-    pids_limit: 64
     healthcheck:
       test:
         [
@@ -331,7 +330,7 @@ services:
       retries: 5
     # `cli`: reachable only by the mcp-server. `cli_egress`: its own route to api.github.com, shared with nobody.
     networks: [cli, cli_egress]
-    deploy: { resources: { limits: { memory: 256m, cpus: '0.5' } } }
+    deploy: { resources: { limits: { memory: 256m, cpus: '0.5', pids: 64 } } }
 
 networks:
   # internal: containers here cannot reach the internet or the host network.
