@@ -32,7 +32,9 @@ lives in [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
   events. It never runs the agent loop inside a request.
 - **agent-worker** runs the agent loop (our code, `packages/agent-core`).
 - **mcp-server** is the only component that touches integrations. It enforces its own policy. It holds the
-  credential key, talks to Google over the `egress` network and sends scheduled emails (see GMAIL.md).
+  credential key, talks to Google over the `egress` network and sends scheduled emails (see GMAIL.md). It also holds
+  the LMS credentials and runs the read-only Moodle sync; the worker only schedules it (`lms.sync` task -> `lms_refresh`
+  tool) and turns synced changes into notifications without a model (see LMS.md).
 - Postgres is the source of truth. Redis holds queues/scheduling/ephemeral coordination only.
 
 ## 2. Package boundaries (dependency direction →)

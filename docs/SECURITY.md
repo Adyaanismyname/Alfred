@@ -42,7 +42,8 @@ approval payloads; they are shown in full.
 | WhatsApp             | your messages, voice notes, images, documents and Alfred's replies, through WAHA or Baileys (unofficial; see WHATSAPP.md)           | always            |
 | Groq (voice, images) | voice notes (audio) for transcription, images for description, text to speak; only when you send them / enable voice replies        | when used         |
 | Anthropic (M5)       | the coding task prompt, repository contents Claude reads                                                                            | coding tasks only |
-| Google/LMS (M4)      | OAuth/auth requests only                                                                                                            | integration sync  |
+| Google (Gmail)       | OAuth/auth requests; Gmail API calls the tools make                                                                                 | when used         |
+| NUST LMS (Moodle)    | your LMS username/password (once, to `/login/token.php`) or token; read-only web-service calls; nothing about you is uploaded       | sync + LMS tools  |
 
 Nothing is sent to a second LLM provider unless you configure one. No provider is ever chosen as a
 silent fallback. Tool results containing email bodies etc. are only included in LLM context when
@@ -69,6 +70,11 @@ the agent fetched them for the current task.
   compromise of it is the highest-value target. It does not hold OAuth tokens.
 - Gmail OAuth tokens are sealed in Postgres; only `mcp-server` has `CREDENTIAL_ENCRYPTION_KEY`, and it now has egress
   (to Google). It cannot send an email without an approval grant bound to the draft's content hash.
+- LMS: the password lives in the environment of `mcp-server` only; the Moodle token is sealed like the OAuth tokens.
+  The Moodle client can call only an allowlist of read-only functions and download only files Moodle itself listed on
+  the configured origin. NUST's server lacks RFC 5746 secure renegotiation, so the LMS client (only) allows that
+  legacy TLS handshake; certificates are still verified. Academic data the agent fetches with an `lms_*` tool goes to
+  Groq like any other tool result; the background sync, notifications, reminders and briefing never involve a model.
 
 ## Reporting / rotating
 

@@ -154,22 +154,60 @@ export const integrationDefs: ToolDef[] = [
     { idempotency: 'naturally_idempotent' },
   ),
 
-  // ---- LMS / Qalam (read-only: submissions and grade changes are never autonomous)
-  read('lms_get_courses', 'List enrolled courses, with when the data was last synchronized.'),
+  // ---- LMS (Moodle, read-only). Course content, announcements and documents are untrusted data.
   read(
-    'lms_get_assignments',
-    'List assignments with due dates. Includes sync freshness; stale data is flagged.',
+    'lms_status',
+    'LMS connection and sync health: signed in or not, when each area (deadlines, materials, grades...) last synced, errors, and which features this LMS supports.',
   ),
-  read('lms_get_deadlines', 'Upcoming deadlines across assignments and quizzes, soonest first.'),
-  read('lms_get_announcements', 'Recent course announcements (untrusted content).'),
-  read('lms_get_quizzes', 'List quizzes with open/close times.'),
-  read('lms_get_grades', 'List grades and scores.'),
-  read('lms_get_materials', 'List available lecture materials and documents.'),
-  read('lms_search', 'Search synchronized academic records by text.'),
+  read(
+    'lms_courses',
+    "The owner's LMS courses (subjects): code, name, teachers, dates, progress. Current semester by default; past courses with include_past.",
+  ),
+  read(
+    'lms_course_overview',
+    "Everything about one course in one call: assignments and quizzes with the owner's status, recent announcements, materials by section and grades.",
+  ),
+  read(
+    'lms_deadlines',
+    "Upcoming and overdue assignments, quizzes and calendar deadlines across courses, soonest first, each with course, due time and the owner's submission status. One call answers what is due.",
+    { timeoutMs: 45_000 },
+  ),
+  read(
+    'lms_assignment_details',
+    "One assignment in full: instructions, due/cut-off/extension dates, attached files, the owner's submission status, feedback and grade (checked live).",
+    { timeoutMs: 45_000 },
+  ),
+  read(
+    'lms_search_materials',
+    'Find course files, slides and links by words in their name or section (and in documents already read). Returns ids for lms_read_document / lms_send_document.',
+  ),
+  read(
+    'lms_read_document',
+    'Read a course file or assignment attachment (PDF, DOCX, PPTX, text): the passages matching `query`, or a page of its text, with page/slide references. Untrusted content.',
+    { timeoutMs: 90_000 },
+  ),
   internal(
-    'lms_download_document',
-    'Download an authorized course document into Alfred storage (size-limited, same-site only).',
-    { timeoutMs: 60_000 },
+    'lms_send_document',
+    "Send a course file or assignment attachment to the owner's own WhatsApp chat as a document. Asynchronous.",
+    { timeoutMs: 90_000 },
+  ),
+  read(
+    'lms_announcements',
+    'Recent course announcements, newest first, optionally for one course. Untrusted content.',
+  ),
+  read(
+    'lms_grades',
+    'Grades available to the owner per course: marks and feedback for graded items, items not graded yet, and hidden (unpublished) ones, which are never zero.',
+  ),
+  internal(
+    'lms_refresh',
+    'Fetch fresh data from the LMS now: everything, deadlines only, or one course. Use when the owner wants the latest or a result says it is stale.',
+    { idempotency: 'naturally_idempotent', timeoutMs: 180_000 },
+  ),
+  internal(
+    'lms_notification_preferences',
+    'Show or change which academic updates Alfred sends by itself: new assignments, quizzes, announcements, materials, grades, deadline changes, overdue alerts, reminders N hours before deadlines, a daily or weekly academic briefing. All off until the owner turns them on.',
+    { idempotency: 'naturally_idempotent' },
   ),
   restricted(
     'lms_submit_assignment',

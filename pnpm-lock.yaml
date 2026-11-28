@@ -469,6 +469,9 @@ importers:
       google-auth-library:
         specifier: 11.3.4
         version: 11.3.4
+      unpdf:
+        specifier: 1.9.1
+        version: 1.9.1
 
   packages/llm-provider:
     dependencies:
@@ -582,9 +585,6 @@ importers:
       '@alfred/task-engine':
         specifier: workspace:*
         version: link:../task-engine
-      unpdf:
-        specifier: 1.9.1
-        version: 1.9.1
 
 packages:
 

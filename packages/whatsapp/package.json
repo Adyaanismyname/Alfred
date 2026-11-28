@@ -16,7 +16,6 @@
     "@alfred/database": "workspace:*",
     "@alfred/integrations": "workspace:*",
     "@alfred/observability": "workspace:*",
-    "@alfred/task-engine": "workspace:*",
-    "unpdf": "1.9.1"
+    "@alfred/task-engine": "workspace:*"
   }
 }

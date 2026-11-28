@@ -12,6 +12,7 @@ import type { Logger } from '@alfred/observability';
 import { registerTools, type DemoOutbox } from './tools/index.js';
 import type { AssistantToolDeps } from './tools/assistant.js';
 import type { GmailToolDeps } from './tools/gmail.js';
+import type { LmsToolDeps } from './tools/lms.js';
 import type { GoogleFeature, GoogleOAuthService } from '@alfred/integrations/google';
 import type { MemoryToolDeps } from './tools/memory.js';
 
@@ -31,6 +32,8 @@ export interface McpHttpServerOptions {
   demoTools?: boolean;
   /** Gmail tools plus the private /internal/google/* routes the API uses to connect an account. */
   google?: { tools: GmailToolDeps; oauth: GoogleOAuthService };
+  /** Read-only Moodle LMS tools. */
+  lms?: LmsToolDeps;
 }
 
 const FEATURES = new Set<GoogleFeature>([
@@ -101,6 +104,7 @@ export function createMcpHttpServer(o: McpHttpServerOptions): {
       memory: o.memory,
       assistant: o.assistant,
       gmail: o.google?.tools,
+      lms: o.lms,
       demoTools: o.demoTools,
     });
     return s;

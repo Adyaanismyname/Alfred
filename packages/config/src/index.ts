@@ -54,6 +54,11 @@ export const mcpServerEnv = z.object({
     ),
 });
 
+/** `openssl rand -base64 32`: must decode to exactly 32 bytes, or sealing fails at startup instead of here. */
+export const credentialKey = z.string().refine((s) => Buffer.from(s, 'base64').length === 32, {
+  message: 'must be 32 random bytes in base64; generate it with: openssl rand -base64 32',
+});
+
 /**
  * Google (Gmail) for the MCP server. All four set = Gmail tools on; none set = off. The redirect URI is the API's
  * public callback, e.g. https://alfred.example.com/v1/integrations/google/callback, registered in Google Cloud.
@@ -64,7 +69,7 @@ export const googleEnv = z
     GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
     GOOGLE_REDIRECT_URI: z.url().optional(),
     /** `openssl rand -base64 32`. Seals OAuth tokens in Postgres. */
-    CREDENTIAL_ENCRYPTION_KEY: z.string().min(40).optional(),
+    CREDENTIAL_ENCRYPTION_KEY: credentialKey.optional(),
   })
   .refine(
     (e) =>
@@ -72,6 +77,40 @@ export const googleEnv = z
         [e.GOOGLE_CLIENT_ID, e.GOOGLE_CLIENT_SECRET, e.GOOGLE_REDIRECT_URI].some(Boolean) &&
       (!e.GOOGLE_CLIENT_ID || Boolean(e.CREDENTIAL_ENCRYPTION_KEY)),
     'Gmail needs GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI and CREDENTIAL_ENCRYPTION_KEY together',
+  );
+
+/** LMS sync timing, also needed by the agent worker (which schedules the sync but never sees credentials). */
+export const lmsScheduleEnv = z.object({
+  LMS_ENABLED: bool.default(false),
+  /** Background sync period. At least 10 minutes: be gentle with the university's server. */
+  LMS_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(10).max(1440).default(30),
+});
+
+/**
+ * Moodle LMS for the MCP server (the only process that holds LMS credentials). Either LMS_TOKEN (a token you
+ * provisioned yourself) or LMS_USERNAME + LMS_PASSWORD (exchanged for a mobile-app token, which is cached sealed).
+ */
+export const lmsEnv = lmsScheduleEnv
+  .extend({
+    LMS_BASE_URL: z
+      .url()
+      .default('https://lms.nust.edu.pk')
+      .refine((u) => u.startsWith('https://'), 'LMS_BASE_URL must use https://'),
+    LMS_USERNAME: z.string().min(1).max(200).optional(),
+    LMS_PASSWORD: z.string().min(1).max(500).optional(),
+    LMS_TOKEN: z
+      .string()
+      .regex(/^[A-Za-z0-9]{16,128}$/, 'LMS_TOKEN must be the alphanumeric Moodle token')
+      .optional(),
+    CREDENTIAL_ENCRYPTION_KEY: credentialKey.optional(),
+  })
+  .refine(
+    (e) => !e.LMS_ENABLED || Boolean(e.LMS_TOKEN) || Boolean(e.LMS_USERNAME && e.LMS_PASSWORD),
+    'LMS_ENABLED=true needs LMS_TOKEN, or LMS_USERNAME and LMS_PASSWORD',
+  )
+  .refine(
+    (e) => !e.LMS_ENABLED || Boolean(e.LMS_TOKEN) || Boolean(e.CREDENTIAL_ENCRYPTION_KEY),
+    'LMS sign-in with a password needs CREDENTIAL_ENCRYPTION_KEY (the Moodle token is cached sealed)',
   );
 
 /** Optional. Unset = no semantic search (text search still works). Text is sent to this host. */

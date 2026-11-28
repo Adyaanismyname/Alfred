@@ -4,7 +4,8 @@ A self-hosted, single-user, autonomous personal agent. Event-driven, durable, an
 boring in its infrastructure: one VPS, Docker Compose, PostgreSQL, Redis, nginx.
 
 > **Status:** durable execution, approvals, memory, the reliability layer, and a WhatsApp-first assistant layer
-> (voice, documents, reminders, briefings) are built. Gmail/Calendar/LMS and the coding subsystem are **not**.
+> (voice, documents, reminders, briefings) are built. Gmail and the NUST LMS (read-only Moodle) are built and tested
+> against fakes (see [docs/GMAIL.md](docs/GMAIL.md), [docs/LMS.md](docs/LMS.md)); Calendar and the coding subsystem are **not**.
 > There is no web dashboard and there will not be one: WhatsApp is the interface, SSH plus a private API is
 > administration. Read [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for exactly what works, what is
 > verified, and what is not. **WhatsApp is unofficial and off by default: read [docs/WHATSAPP.md](docs/WHATSAPP.md) first.**

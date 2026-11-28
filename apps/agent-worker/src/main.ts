@@ -7,13 +7,14 @@ import {
   databaseEnv,
   groqEnv,
   limitsFromEnv,
+  lmsScheduleEnv,
   mcpClientEnv,
   parseEnv,
 } from '@alfred/config';
 import { AgentLimits } from '@alfred/contracts';
 import { createPrisma, listen, NOTIFY_OUTBOX } from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
-import { Scheduler } from '@alfred/scheduler';
+import { AcademicScheduler, Scheduler } from '@alfred/scheduler';
 import { RetryingProvider } from '@alfred/llm-provider';
 import { GroqProvider } from '@alfred/llm-provider/groq';
 import { McpToolClient } from '@alfred/mcp-client';
@@ -36,6 +37,7 @@ import {
   TaskService,
 } from '@alfred/task-engine';
 import { z } from 'zod';
+import { createLmsSyncHandler, LMS_SYNC_TASK } from './lms.js';
 
 const env = parseEnv(
   baseEnv
@@ -45,6 +47,7 @@ const env = parseEnv(
     .extend(agentLimitsEnv.shape)
     .extend(agentArchEnv.shape)
     .extend(groqEnv.shape)
+    .extend(lmsScheduleEnv.shape)
     .extend({
       REDIS_URL: z.string().min(1),
       WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(2),
@@ -158,6 +161,7 @@ async function main() {
       styleNote: CHAT_STYLE,
       log,
     }),
+    ...(env.LMS_ENABLED ? { [LMS_SYNC_TASK]: createLmsSyncHandler(tools) } : {}),
   };
 
   const connection = redisConnectionFromUrl(env.REDIS_URL);
@@ -184,6 +188,27 @@ async function main() {
     log,
   });
   scheduler.start();
+  // Academic follow-through (LMS): periodic sync task + deterministic notifications, reminders and briefing.
+  const academic = env.LMS_ENABLED
+    ? new AcademicScheduler({
+        prisma,
+        notifications: new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE }),
+        timezone: env.USER_TIMEZONE,
+        log,
+        sync: {
+          intervalMinutes: env.LMS_SYNC_INTERVAL_MINUTES,
+          enqueue: async (key) =>
+            void (await taskService.create({
+              type: LMS_SYNC_TASK,
+              payload: {},
+              correlationId: crypto.randomUUID(),
+              idempotencyKey: key,
+              maxAttempts: 1,
+            })),
+        },
+      })
+    : undefined;
+  academic?.start();
   const sweep = setInterval(
     () =>
       void approvals.sweep().catch((e) => log.error({ err: String(e) }, 'approval sweep failed')),
@@ -211,6 +236,7 @@ async function main() {
     await wakeups.close();
     reaper.stop();
     scheduler.stop();
+    academic?.stop();
     clearInterval(sweep);
     health.close();
     await worker.close(); // waits for in-flight tasks; anything cut off is recovered by the reaper

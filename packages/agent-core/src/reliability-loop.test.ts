@@ -21,11 +21,11 @@ const obj = (props: Record<string, unknown>, required: string[] = []) => ({
 
 const TOOLS: GatewayTool[] = [
   {
-    name: 'lms_get_assignments',
+    name: 'lms_course_overview',
     inputSchema: obj({ course: { type: 'string' } }),
     outputSchema: obj({ assignments: { type: 'array' } }, ['assignments']),
   },
-  { name: 'lms_get_grades', inputSchema: obj({ course: { type: 'string' } }) },
+  { name: 'lms_grades', inputSchema: obj({ course: { type: 'string' } }) },
   {
     name: 'gmail_list_unread',
     inputSchema: obj({ limit: { type: 'integer', minimum: 1, maximum: 50 } }),
@@ -138,7 +138,7 @@ const lastTool = (llm: ScriptedProvider, i: number) =>
   JSON.parse((llm.requests[i]!.messages.at(-1) as { content: string }).content);
 
 const assignments = (a: unknown[]) =>
-  new World({ lms_get_assignments: () => ({ assignments: a }) });
+  new World({ lms_course_overview: () => ({ assignments: a }) });
 
 describe('the system prompt states the rules', () => {
   it('forbids guessing and requires evidence, tools for arithmetic, and honest action reporting', () => {
@@ -164,7 +164,7 @@ describe("answers about the user's data must be grounded", () => {
     const { run, llm, events } = setup(
       [
         { text: 'You have 2 assignments due: Lab 3 on 2 December and Quiz 1 on 4 December.' }, // invented
-        call('lms_get_assignments', {}, 't1'),
+        call('lms_course_overview', {}, 't1'),
         submit({
           answer: 'You have one assignment.',
           facts: [{ claim: 'Lab 3 is due 2026-12-02', evidence: ['E1'] }],
@@ -188,7 +188,7 @@ describe("answers about the user's data must be grounded", () => {
   it('a grounded structured answer is accepted at once and rendered with sources and timestamps', async () => {
     const { run } = setup(
       [
-        call('lms_get_assignments', {}, 't1'),
+        call('lms_course_overview', {}, 't1'),
         submit({
           answer: 'One assignment.',
           facts: [{ claim: 'Lab 3 is due 2026-12-02', evidence: ['E1'] }],
@@ -205,12 +205,12 @@ describe("answers about the user's data must be grounded", () => {
     expect(out.text).toMatch(/Assumptions \(not verified\):/);
     expect(out.text).toMatch(/Suggestions \(my own ideas, not verified data\):/);
     expect(out.text).toMatch(
-      /\[E1\] lms_get_assignments · call t1 · retrieved 2026-11-27 12:00 UTC/,
+      /\[E1\] lms_course_overview · call t1 · retrieved 2026-11-27 12:00 UTC/,
     );
   });
 
   it('a fabricated grade is never shown: after the allowed repairs the answer is cut down to what is verified', async () => {
-    const w = new World({ lms_get_grades: () => ({ grades: [{ course: 'CS101', score: 71 }] }) });
+    const w = new World({ lms_grades: () => ({ grades: [{ course: 'CS101', score: 71 }] }) });
     const lie = submit({
       answer: 'Your grades.',
       facts: [
@@ -220,7 +220,7 @@ describe("answers about the user's data must be grounded", () => {
     });
     const { run } = setup(
       [
-        call('lms_get_grades', {}, 't1'),
+        call('lms_grades', {}, 't1'),
         lie,
         submit(
           { answer: 'Your grades.', facts: [{ claim: 'CS101 score is 94', evidence: ['E1'] }] },
@@ -278,10 +278,10 @@ describe("answers about the user's data must be grounded", () => {
   });
 
   it('honest ignorance is accepted: unknown is a valid answer', async () => {
-    const w = new World({ lms_get_assignments: () => ({ assignments: [] }) });
+    const w = new World({ lms_course_overview: () => ({ assignments: [] }) });
     const { run } = setup(
       [
-        call('lms_get_assignments', {}, 't1'),
+        call('lms_course_overview', {}, 't1'),
         submit({
           answer: "I couldn't find any assignments.",
           unknown: ['whether anything is due on another course'],
@@ -296,19 +296,19 @@ describe("answers about the user's data must be grounded", () => {
 
 describe('tool failures are never silent', () => {
   it('the failure is appended by code even when the model says everything worked', async () => {
-    const w = new World({ lms_get_assignments: () => new (class extends Error {})('x') });
+    const w = new World({ lms_course_overview: () => new (class extends Error {})('x') });
     // the world throws -> gateway error -> outcome tool_error
     w.callTool = async (r) => {
       w.calls.push(r);
       throw new Error('boom');
     };
     const { run } = setup(
-      [call('lms_get_assignments', {}, 't1'), { text: 'All done, nothing is due!' }],
+      [call('lms_course_overview', {}, 't1'), { text: 'All done, nothing is due!' }],
       w,
     );
     const out = await run('assignments?');
     if (out.status !== 'completed') throw new Error();
-    expect(out.text).toMatch(/Tool problems[^\n]*\n• lms_get_assignments returned an error \[E1\]/);
+    expect(out.text).toMatch(/Tool problems[^\n]*\n• lms_course_overview returned an error \[E1\]/);
   });
 });
 
@@ -330,10 +330,10 @@ describe('deterministic validation of tool arguments and outputs', () => {
   });
 
   it('a result that does not match the declared output schema is discarded and cannot become evidence', async () => {
-    const w = new World({ lms_get_assignments: () => ({ wrong: 'shape', due: '2026-12-31' }) });
+    const w = new World({ lms_course_overview: () => ({ wrong: 'shape', due: '2026-12-31' }) });
     const { run, llm } = setup(
       [
-        call('lms_get_assignments', {}, 't1'),
+        call('lms_course_overview', {}, 't1'),
         submit({
           answer: 'Due 2026-12-31.',
           facts: [{ claim: 'Due 2026-12-31', evidence: ['E1'] }],
@@ -358,7 +358,7 @@ describe('deterministic validation of tool arguments and outputs', () => {
         call('submit_answer', { answer: 'x' }, 'bad'),
         {
           toolCalls: [
-            { id: 'a', name: 'lms_get_assignments', arguments: {} },
+            { id: 'a', name: 'lms_course_overview', arguments: {} },
             {
               id: 'b',
               name: 'submit_answer',
@@ -375,7 +375,7 @@ describe('deterministic validation of tool arguments and outputs', () => {
       JSON.parse((llm.requests[1]!.messages.at(-1) as { content: string }).content),
     ).toMatchObject({ outcome: 'invalid_arguments' });
     expect(out.status).toBe('completed');
-    expect(w.calls.filter((c) => c.name === 'lms_get_assignments')).toHaveLength(1); // the real tool still ran
+    expect(w.calls.filter((c) => c.name === 'lms_course_overview')).toHaveLength(1); // the real tool still ran
   });
 });
 
@@ -429,7 +429,7 @@ describe('arithmetic is delegated to code', () => {
           name: 'util_calculate',
           arguments: { expression: '17*23', response_mode: 'direct' },
         },
-        { id: 't2', name: 'lms_get_grades', arguments: {} },
+        { id: 't2', name: 'lms_grades', arguments: {} },
       ],
     ]) {
       const { run, llm } = setup([{ toolCalls }, { text: 'It is 391.' }], calc());
@@ -587,14 +587,14 @@ describe('model escalation: 20B -> 120B', () => {
 describe('state survives a pause for approval', () => {
   it('evidence gathered before the pause can still be cited after resuming', async () => {
     const w = new World({
-      lms_get_assignments: () => ({ assignments: [{ title: 'Lab 3' }] }),
+      lms_course_overview: () => ({ assignments: [{ title: 'Lab 3' }] }),
       demo_send_note: () => ({ queued: true, position: 1 }),
     });
     const first = setup(
       [
         {
           toolCalls: [
-            { id: 't1', name: 'lms_get_assignments', arguments: {} },
+            { id: 't1', name: 'lms_course_overview', arguments: {} },
             { id: 's1', name: 'demo_send_note', arguments: { recipient: 'a@b.com', text: 'hi' } },
           ],
         },
@@ -634,7 +634,7 @@ describe('stale data is labelled by code', () => {
   it('evidence flagged stale is marked in the rendered answer', async () => {
     // the tool declares that `freshness` may accompany its data
     const tools = TOOLS.map((t) =>
-      t.name === 'lms_get_assignments'
+      t.name === 'lms_course_overview'
         ? {
             ...t,
             outputSchema: {
@@ -647,7 +647,7 @@ describe('stale data is labelled by code', () => {
     );
     const w = new World(
       {
-        lms_get_assignments: () => ({
+        lms_course_overview: () => ({
           assignments: [{ title: 'Lab 3' }],
           freshness: { stale: true, lastSyncedAt: '2026-11-20T00:00:00Z' },
         }),
@@ -656,7 +656,7 @@ describe('stale data is labelled by code', () => {
     );
     const { run } = setup(
       [
-        call('lms_get_assignments', {}, 't1'),
+        call('lms_course_overview', {}, 't1'),
         submit({ answer: 'Lab 3.', facts: [{ claim: 'Lab 3 is listed', evidence: ['E1'] }] }),
       ],
       w,

@@ -17,7 +17,11 @@ import {
   RunService,
   TaskService,
 } from '@alfred/task-engine';
+import { createLms } from '../../apps/mcp-server/src/lms-setup.js';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
+import type { FakeMoodle } from '../helpers/fake-moodle.js';
+import { ORIGIN, PASSWORD, USERNAME } from '../helpers/fake-moodle.js';
+import { randomBytes } from 'node:crypto';
 import { describeApproval, matchApprovalIntent } from '../../packages/whatsapp/src/index.js';
 import type { Variant } from './variants.js';
 
@@ -73,6 +77,8 @@ export interface StackOptions {
   prisma: PrismaClient;
   /** Retries are counted by wrapping the provider; pass the same callback to RetryingProvider. */
   onRetry?: () => void;
+  /** Connect a synthetic Moodle LMS (already synced when the scenario starts). */
+  lms?: FakeMoodle;
 }
 
 /** The production path, minus the WhatsApp transport: real MCP tools, real database, real handler, real history. */
@@ -96,6 +102,26 @@ export class Stack {
       update: { value: { state: 'ready' } },
     });
     const memories = new MemoryService(prisma);
+    const m = o.lms;
+    const lms = m
+      ? await createLms(
+          prisma,
+          {
+            LMS_ENABLED: true,
+            LMS_BASE_URL: ORIGIN,
+            LMS_USERNAME: USERNAME,
+            LMS_PASSWORD: PASSWORD,
+            LMS_SYNC_INTERVAL_MINUTES: 30,
+            CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+          },
+          {
+            timezone: TZ,
+            log: createLogger({ service: 'eval', level: 'silent' }),
+            fetch: (...a) => m.fetch(...a),
+          },
+        )
+      : undefined;
+    if (lms) await lms.sync.run();
     const srv = createMcpHttpServer({
       authToken: TOKEN,
       approvalSecret: SECRET,
@@ -105,6 +131,7 @@ export class Stack {
       demoTools: false,
       memory: { memory: memories },
       assistant: { prisma, timezone: TZ, thirdParty: { dailyLimit: 50 } },
+      lms,
     });
     const port = await new Promise<number>((r) =>
       srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),
