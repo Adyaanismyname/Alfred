@@ -21,6 +21,7 @@ A provider is passed over when:
 | 429                                           | next provider; this one is left alone until its retry-after (max 1 h) |
 | 5xx, timeout, connection, auth, garbled reply | next provider; breaker 15 s, doubling to 5 min, cleared by a success  |
 | Request too large (413)                       | next provider                                                         |
+| Empty reply (no text and no tool call)        | next provider; no breaker                                             |
 | Cloudflare's daily budget cannot cover it     | skipped until 00:00 UTC                                               |
 | Other rejected request on the primary (Groq)  | not switched: the agent loop tells the model to fix its tool call     |
 

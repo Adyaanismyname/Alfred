@@ -180,6 +180,31 @@ describe('provider failover', () => {
     });
   });
 
+  it('an empty reply goes to the next provider, without benching the one that sent it', async () => {
+    const w = world();
+    let content: string | null = '  ';
+    const gate = new RateLimitGate(new InMemoryRateStore(), w.clock);
+    const thinker: Route = {
+      provider: 'cloudflare',
+      model: () => 'm',
+      gate: () => gate,
+      llm: { name: 'cloudflare', chat: async () => ok('cf', { content }) },
+    };
+    const groq = w.route('groq', () => 'ok');
+    const res = await w.router([thinker, groq]).chat(req);
+    expect(res).toMatchObject({
+      provider: 'groq',
+      switches: [{ from: 'cloudflare:m', reason: 'invalid_response' }],
+    });
+    expect(await gate.delayMs('interactive', req)).toBe(0);
+    // alone, it is an error the retry layer may try again, never a blank answer
+    content = null;
+    await expect(w.router([thinker]).chat(req)).rejects.toMatchObject({
+      kind: 'invalid_response',
+      retryable: true,
+    });
+  });
+
   it('never switches after text has been streamed to the caller', async () => {
     const w = world();
     const gate = new RateLimitGate(new InMemoryRateStore(), w.clock);
