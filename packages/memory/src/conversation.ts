@@ -86,7 +86,7 @@ export class ConversationService {
     summarize: Summarizer,
     o: { thresholdChars?: number; keepRecent?: number } = {},
   ): Promise<boolean> {
-    const threshold = o.thresholdChars ?? 24_000;
+    const threshold = o.thresholdChars ?? 12_000;
     const keepRecent = o.keepRecent ?? 6;
     const conv = await this.prisma.conversation.findUniqueOrThrow({
       where: { id: conversationId },

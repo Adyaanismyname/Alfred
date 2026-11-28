@@ -309,7 +309,7 @@ async function buildInitialMessages(
   const [facts, conv, actions, catalog] = await Promise.all([
     d.memories.confirmedContext(),
     conversationId
-      ? d.conversations.buildContext(conversationId, d.historyChars ?? 12_000)
+      ? d.conversations.buildContext(conversationId, d.historyChars ?? 6_000)
       : { summary: null, messages: [] },
     arch.recentActions ? recentActionsContext(d.prisma, d.registry, d.timezone) : '',
     arch.toolMode === 'catalog'
