@@ -17,6 +17,7 @@
     "lms:check": "node dist/lms-check.js"
   },
   "dependencies": {
+    "@alfred/cli": "workspace:*",
     "@alfred/config": "workspace:*",
     "@alfred/contracts": "workspace:*",
     "@alfred/database": "workspace:*",

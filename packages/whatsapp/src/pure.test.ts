@@ -204,6 +204,26 @@ describe('approval prompts are built from the real arguments', () => {
   });
 });
 
+describe('a CLI write is approved as the exact command line', () => {
+  it('shows program and arguments, quoted where needed', () => {
+    const t = describeApproval(
+      {
+        tool: 'cli_execute_write',
+        account: 'gh',
+        args: {
+          program: 'gh',
+          args: ['issue', 'comment', '3', '--body', 'Fixed in #7 "today"', '--repo', 'o/r'],
+        },
+        expiresAt: new Date(NOW + 3600_000),
+      },
+      new Date(NOW),
+    );
+    expect(t).toBe(
+      'Want me to run this on GitHub?\n\ngh issue comment 3 --body "Fixed in #7 \\"today\\"" --repo o/r\n\nSay yes to run it or no to cancel.',
+    );
+  });
+});
+
 describe('audio file names for speech-to-text', () => {
   it('always ends in an extension Groq accepts, derived from the mime type', async () => {
     const { audioFilename } = await import('./media/groq.js');

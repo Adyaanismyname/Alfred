@@ -9,3 +9,4 @@ export function createPrisma(databaseUrl: string): PrismaClient {
 }
 export * from './action-history.js';
 export * from './listen.js';
+export * from './wakeups.js';

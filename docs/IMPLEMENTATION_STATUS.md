@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: NUST LMS (Moodle) integration (2026-11-28). Update this file at the end of every milestone._
+_Last updated: event-driven harness (2026-11-28). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -16,6 +16,31 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4 |
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
+
+## CLI programs: GitHub CLI (2026-11-28; see [CLI.md](./CLI.md))
+
+🟡 **Built; tested against gh's real docs (2.54.0 + 2.104.0) and in the real hardened container; never run with a real
+GitHub token or a real model.**
+
+- Tools: `cli_list`, `cli_search`, `cli_help`, `cli_execute`, `cli_read_output`, and `cli_execute_write` (approval,
+  `CLI_ALLOW_WRITES`). Command knowledge lives in Postgres (`cli_programs`, `cli_commands`, migration
+  `20261130110000_cli_registry`): built from `gh help reference`, help cached per version, ranked full-text search.
+- `apps/cli-runner`: isolated container, the only holder of `GH_TOKEN`; gh 2.104.0 pinned with checksums; policy
+  checked twice. Compose profile `cli`.
+- Tests: parsers on real fixtures, validation and bypass attempts, a sandbox (env, timeout, output cap, redaction),
+  the runner (fake and real gh), 10 DB/MCP/agent tests (multi-step CI investigation, untrusted output, approvals,
+  context independent of registry size). Benchmark: `tests/bench/cli-discovery.test.ts`. Live scenarios G01–G02,
+  H-G03–H-G04.
+
+## Event-driven harness (2026-11-28; see [EVENTS.md](./EVENTS.md))
+
+✅ LISTEN/NOTIFY wakes every cross-process consumer, and `wakeable()` arms timers for known due times. A reconciliation
+pass at most once a minute catches lost wake-ups and missing triggers; each process checks its triggers at startup.
+Interactive runs outrank background ones in the queue, and a shared Redis rate gate keeps background LLM calls from
+spending the Groq budget the owner needs. Recovery is tested on real Postgres (`recovery.db.test.ts`, 11 tests):
+killed LISTEN, rollback, downtime, lost NOTIFY, restart before a timer, two workers, dead worker. Harness benchmark
+(scripted model): notification delivery 4.5 s -> 32 ms, follow-up lateness 13 s -> 48 ms, idle table reads 466/min ->
+30/min. **Production latency not measured yet**: use `GET /v1/diagnostics/latency` before/after the deploy.
 
 ## Agent architecture audit (see [AGENT_AUDIT.md](./AGENT_AUDIT.md))
 
@@ -75,7 +100,7 @@ Postgres and Redis). **Not measured on real WhatsApp yet**: compare `GET /v1/dia
 
 - Wake-ups instead of polls: migration `20261129140000_wakeup_notify` adds NOTIFY triggers (new outbox event; run status
   change; new approval). `listen()` in `@alfred/database` wakes the OutboxDispatcher (agent-worker) and Settler (gateway);
-  the polls remain as fallbacks. The WhatsApp outbox drains as soon as something is enqueued; the inbox flushes exactly
+  (the fallback polls were removed later, see EVENTS.md). The WhatsApp outbox drains as soon as something is enqueued; the inbox flushes exactly
   when the quiet period ends. `WHATSAPP_QUIET_MS` default 4 s -> 2 s. The pre-send typing pause is gone entirely.
 - Worker: task claim+read is one query; run startup queries run in parallel; the opening context is one `createMany`;
   telemetry rows (model usage, task events) are written off the critical path and awaited once at the end; conversation

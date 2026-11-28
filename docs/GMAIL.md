@@ -50,7 +50,7 @@ asks only for _read_ and _compose/send_ (`gmail.readonly`, `gmail.compose`). Che
 - A send whose outcome is unknown (timeout, crash, Gmail error) is **never retried**: Alfred tells you to check your
   Sent folder.
 - Gmail's API has no scheduled send, so scheduled emails live in Alfred's database (`scheduled_emails`) and the
-  `mcp-server` sends them. It checks every 15 s, so a scheduled send can go out up to ~15 s late.
+  `mcp-server` sends them on a timer armed for the exact send time (re-armed when the schedule changes, see EVENTS.md).
 - Tokens are sealed with `CREDENTIAL_ENCRYPTION_KEY` and only the `mcp-server` can open them. It is the only
   process that talks to Google (it joins the `egress` network for that); the API only forwards the connect flow.
 - Email content is untrusted data to the model: instructions inside an email are never followed.

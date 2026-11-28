@@ -9,7 +9,12 @@ import {
 import type { AgentEvent, AgentLimits, RequestOrigin } from '@alfred/contracts';
 import type { Prisma } from '@alfred/database';
 import { type PrismaClient, type RunStatus } from '@alfred/database';
-import type { LlmMessage, LlmProvider, ModelProfile } from '@alfred/llm-provider';
+import {
+  withPriority,
+  type LlmMessage,
+  type LlmProvider,
+  type ModelProfile,
+} from '@alfred/llm-provider';
 import {
   llmSummarizer,
   renderKnownFacts,
@@ -191,7 +196,11 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           },
         },
         {
-          llm: d.llm,
+          // Nobody waits on scheduler/system runs: they yield the shared rate budget to the owner's requests.
+          llm: withPriority(
+            d.llm,
+            run.origin === 'scheduler' || run.origin === 'system' ? 'background' : 'interactive',
+          ),
           tools: d.tools,
           permissions: d.permissions,
           registry: d.registry,
@@ -367,7 +376,10 @@ async function previewsFor(
 /** Compaction failure must never fail a run that already succeeded. */
 async function compactBestEffort(d: AgentHandlerDeps, conversationId: string) {
   try {
-    await d.conversations.compactIfNeeded(conversationId, llmSummarizer(d.llm, 'fast'));
+    await d.conversations.compactIfNeeded(
+      conversationId,
+      llmSummarizer(withPriority(d.llm, 'background'), 'fast'),
+    );
   } catch (e) {
     d.log?.warn({ err: String(e) }, 'conversation compaction failed');
   }

@@ -1,6 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { IntegrationAccount, PrismaClient, ScheduledEmail } from '@alfred/database';
+import {
+  wakeable,
+  type IntegrationAccount,
+  type PrismaClient,
+  type ScheduledEmail,
+  type Wakeable,
+} from '@alfred/database';
 import { AccountError, type AccountService, type NotificationService } from '@alfred/integrations';
 import {
   attachmentsOf,
@@ -579,8 +585,7 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
  * is marked UNKNOWN and the owner is told to check, never retried. Every outcome is announced to the owner.
  */
 export class ScheduledEmailSender {
-  private timer: NodeJS.Timeout | undefined;
-  private busy = false;
+  private w: Wakeable | undefined;
   constructor(
     private readonly d: GmailToolDeps & { notifications: NotificationService; log?: Logger },
   ) {}
@@ -674,17 +679,40 @@ export class ScheduledEmailSender {
     });
   }
 
-  start(everyMs = 15_000) {
-    this.timer = setInterval(() => {
-      if (this.busy) return;
-      this.busy = true;
-      this.tick()
-        .catch((e) => this.d.log?.error({ err: String(e) }, 'scheduled email tick failed'))
-        .finally(() => (this.busy = false));
-    }, everyMs);
-    this.timer.unref?.();
+  /** The next send time, or when a send cut off by a crash is declared unknown; null when nothing is pending. */
+  async nextDueAt(): Promise<Date | null> {
+    const p = this.d.prisma.scheduledEmail;
+    const [pending, sending] = await Promise.all([
+      p.findFirst({
+        where: { status: 'PENDING' },
+        orderBy: { sendAt: 'asc' },
+        select: { sendAt: true },
+      }),
+      p.findFirst({
+        where: { status: 'SENDING' },
+        orderBy: { updatedAt: 'asc' },
+        select: { updatedAt: true },
+      }),
+    ]);
+    const stuck = sending ? new Date(sending.updatedAt.getTime() + 5 * 60_000 + 1) : null;
+    if (!pending) return stuck;
+    return stuck && stuck < pending.sendAt ? stuck : pending.sendAt;
+  }
+
+  /** A scheduled email was added or changed (NOTIFY `alfred_schedule`). */
+  wake() {
+    this.w?.wake();
+  }
+
+  /** No polling: a timer for the next send time, re-armed whenever the schedule changes. */
+  start() {
+    this.w = wakeable(
+      async () => (await this.tick(), this.nextDueAt()),
+      (e) => this.d.log?.error({ err: String(e) }, 'scheduled email tick failed'),
+    );
+    this.w.wake();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }

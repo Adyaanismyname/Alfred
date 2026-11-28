@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@alfred/database';
+import { earliest, wakeable, type PrismaClient, type Wakeable } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { formatLocal } from '@alfred/toolkit';
 import {
@@ -52,8 +52,7 @@ interface BriefingConfig {
  * notification dedupe keys), so a restart or a repeated tick never repeats anything.
  */
 export class Scheduler {
-  private timer: NodeJS.Timeout | undefined;
-  private busy = false;
+  private w: Wakeable | undefined;
   constructor(private readonly d: SchedulerDeps) {}
   private now() {
     return this.d.now?.() ?? new Date();
@@ -137,18 +136,38 @@ export class Scheduler {
     return due.length;
   }
 
-  start(everyMs = 15_000) {
-    this.timer = setInterval(() => {
-      if (this.busy) return;
-      this.busy = true;
-      this.tick()
-        .catch((e) => this.d.log?.error({ err: String(e) }, 'scheduler tick failed'))
-        .finally(() => (this.busy = false));
-    }, everyMs);
-    this.timer.unref?.();
+  /** The next briefing slot or follow-up, whichever comes first; null when nothing is scheduled. */
+  async nextDueAt(): Promise<Date | null> {
+    const [a, r] = await Promise.all([
+      this.d.prisma.automation.findFirst({
+        where: { enabled: true, status: 'ACTIVE', kind: 'briefing', nextRunAt: { not: null } },
+        orderBy: { nextRunAt: 'asc' },
+        select: { nextRunAt: true },
+      }),
+      this.d.prisma.responsibility.findFirst({
+        where: { status: 'OPEN', nextFollowUpAt: { not: null } },
+        orderBy: { nextFollowUpAt: 'asc' },
+        select: { nextFollowUpAt: true },
+      }),
+    ]);
+    return earliest(a?.nextRunAt, r?.nextFollowUpAt);
+  }
+
+  /** A schedule changed (NOTIFY `alfred_schedule`): re-read it. */
+  wake() {
+    this.w?.wake();
+  }
+
+  /** No polling: a timer is armed for the next due time only, and re-armed whenever a schedule changes. */
+  start() {
+    this.w = wakeable(
+      async () => (await this.tick(), this.nextDueAt()),
+      (e) => this.d.log?.error({ err: String(e) }, 'scheduler tick failed'),
+    );
+    this.w.wake();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }
 

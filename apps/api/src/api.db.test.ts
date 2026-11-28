@@ -296,6 +296,96 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
     expect((await api('GET', '/v1/diagnostics/llm?hours=9999')).status).toBe(400);
   });
 
+  it('latency diagnostics measure real stages between two instants, with no message text', async () => {
+    const t = (s: number) => new Date(Date.parse('2026-11-20T10:00:00Z') + s * 1000);
+    const run = await prisma.agentRun.create({
+      data: {
+        correlationId: 'l',
+        origin: 'whatsapp',
+        profile: 'chat',
+        status: 'SUCCEEDED',
+        createdAt: t(3),
+        finishedAt: t(6),
+      },
+    });
+    await prisma.task.create({
+      data: {
+        type: 'agent.run',
+        payload: {},
+        correlationId: 'l',
+        runId: run.id,
+        startedAt: t(3.2),
+      },
+    });
+    for (const [id, at] of [
+      ['m1', 0],
+      ['m2', 1],
+    ] as const)
+      await prisma.channelMessage.create({
+        data: {
+          channel: 'whatsapp',
+          externalId: id,
+          chatId: 'c',
+          kind: 'text',
+          text: 'secret words',
+          status: 'HANDLED',
+          runId: run.id,
+          sentAt: t(at),
+          receivedAt: t(at),
+        },
+      });
+    await prisma.channelOutbound.create({
+      data: {
+        dedupeKey: `run:${run.id}:SUCCEEDED`,
+        kind: 'reply',
+        text: 'secret reply',
+        status: 'SENT',
+        sentAt: t(6.5),
+      },
+    });
+    const n = await prisma.notification.create({
+      data: {
+        kind: 'k',
+        dedupeKey: 'x',
+        title: 't',
+        body: 'b',
+        status: 'DELIVERED',
+        createdAt: t(10),
+        availableAt: t(10),
+      },
+    });
+    await prisma.channelOutbound.create({
+      data: {
+        dedupeKey: `notif:${n.id}`,
+        kind: 'followup',
+        text: 'x',
+        status: 'SENT',
+        sentAt: t(10.2),
+      },
+    });
+    const d = await json(
+      await api(
+        'GET',
+        `/v1/diagnostics/latency?from=${t(-60).toISOString()}&to=${t(60).toISOString()}`,
+      ),
+    );
+    expect(d.whatsappReplies).toMatchObject({
+      replies: 1,
+      pauseP50Ms: 2000,
+      queueP50Ms: 200,
+      agentP50Ms: 2800,
+      deliveryP50Ms: 500,
+      totalP50Ms: 6500,
+      repliesFromBursts: 1,
+    });
+    expect(d.notifications).toMatchObject({ delivered: 1, deliveryP50Ms: 200 });
+    expect(d.messageGaps).toMatchObject({ messagesAfterAnother: 1, within1s: 0, within2s: 1 });
+    expect(JSON.stringify(d)).not.toMatch(/secret/);
+    expect((await api('GET', '/v1/diagnostics/latency?from=2026-01-01&to=2026-11-01')).status).toBe(
+      400,
+    );
+  });
+
   it('cancel and event timeline endpoints work; reconcile refuses tasks that are not awaiting it', async () => {
     const r = await json(await api('POST', '/v1/runs', { message: 'never runs' }));
     const c = await api('POST', `/v1/tasks/${r.taskId}/cancel`);

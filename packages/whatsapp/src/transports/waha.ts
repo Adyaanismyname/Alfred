@@ -17,7 +17,8 @@ export interface WahaOptions {
   session?: string;
   /** Shared secret WAHA signs webhooks with (WHATSAPP_HOOK_HMAC_KEY). Required: unsigned webhooks are refused. */
   hmacKey: string;
-  pollMs?: number;
+  /** While the session is not working yet (QR shown, starting, failed): re-check this often. Default 10 s. */
+  retryMs?: number;
   fetch?: typeof fetch;
   log?: Logger;
 }
@@ -42,6 +43,7 @@ export class WahaTransport implements WhatsAppTransport {
   private info: LinkInfo = { state: 'connecting' };
   private h?: TransportHandlers;
   private timer?: NodeJS.Timeout;
+  private stopped = false;
   private readonly f: typeof fetch;
   private readonly session: string;
   private readonly base: string;
@@ -59,11 +61,10 @@ export class WahaTransport implements WhatsAppTransport {
   async start(h: TransportHandlers): Promise<void> {
     this.h = h;
     await this.poll();
-    this.timer = setInterval(() => void this.poll(), this.o.pollMs ?? 10_000);
-    this.timer.unref?.();
   }
   async stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.stopped = true;
+    clearTimeout(this.timer);
   }
   link() {
     return this.info;
@@ -102,8 +103,30 @@ export class WahaTransport implements WhatsAppTransport {
     return (await res.json().catch(() => ({}))) as Json;
   }
 
-  /** Keeps the WhatsApp session running: creates it, starts it, restarts it after a failure. */
+  /**
+   * Checks the session and keeps it running. No polling once it works: WAHA's `session.status` webhook and a failed
+   * send trigger the next check. Until it works (QR rotating, starting, restarting) it re-checks every `retryMs`.
+   */
   async poll(): Promise<void> {
+    await this.check();
+    clearTimeout(this.timer);
+    if (this.stopped || this.info.state === 'ready') return;
+    this.timer = setTimeout(() => void this.poll(), this.o.retryMs ?? 10_000);
+    this.timer.unref?.();
+  }
+
+  /** A send failed: the session may have died without a webhook (WAHA itself down), so look. */
+  private async send(path: string, json: unknown): Promise<Json> {
+    try {
+      return await this.must(path, json);
+    } catch (e) {
+      void this.poll();
+      throw e;
+    }
+  }
+
+  /** Creates the session, starts it, restarts it after a failure. */
+  private async check(): Promise<void> {
     try {
       const res = await this.api(`/api/sessions/${encodeURIComponent(this.session)}`);
       if (res.status === 404) {
@@ -274,7 +297,7 @@ export class WahaTransport implements WhatsAppTransport {
   }
 
   async sendText(chatId: string, text: string, o?: { replyToId?: string }) {
-    const j = await this.must('/api/sendText', {
+    const j = await this.send('/api/sendText', {
       session: this.session,
       chatId,
       text,
@@ -287,7 +310,7 @@ export class WahaTransport implements WhatsAppTransport {
     const data = Buffer.from(file.data).toString('base64');
     if (o?.asVoice) {
       try {
-        const j = await this.must('/api/sendVoice', {
+        const j = await this.send('/api/sendVoice', {
           session: this.session,
           chatId,
           file: { mimetype: file.mimetype, data },
@@ -298,7 +321,7 @@ export class WahaTransport implements WhatsAppTransport {
         /* falls back to a plain audio file */
       }
     }
-    const j = await this.must('/api/sendFile', {
+    const j = await this.send('/api/sendFile', {
       session: this.session,
       chatId,
       caption: o?.caption,

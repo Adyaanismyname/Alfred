@@ -90,6 +90,27 @@ export const lmsScheduleEnv = z.object({
  * Moodle LMS for the MCP server (the only process that holds LMS credentials). Either LMS_TOKEN (a token you
  * provisioned yourself) or LMS_USERNAME + LMS_PASSWORD (exchanged for a mobile-app token, which is cached sealed).
  */
+/** The isolated CLI runner (apps/cli-runner): the only process holding CLI credentials such as GH_TOKEN. */
+export const cliRunnerEnv = z.object({
+  CLI_RUNNER_PORT: num(3200),
+  CLI_RUNNER_TOKEN: z.string().min(32, 'CLI_RUNNER_TOKEN must be >= 32 chars'),
+  CLI_RUNNER_CONCURRENCY: num(2),
+  /** State-changing commands are refused here too unless enabled (defense in depth behind owner approval). */
+  CLI_ALLOW_WRITES: bool.default(false),
+  GH_TOKEN: z.string().min(20).optional(),
+});
+
+/** mcp-server side of the CLI tools. */
+export const cliClientEnv = z
+  .object({
+    CLI_ENABLED: bool.default(false),
+    CLI_RUNNER_URL: z.url().default('http://cli-runner:3200'),
+    CLI_RUNNER_TOKEN: z.string().min(32, 'CLI_RUNNER_TOKEN must be >= 32 chars').optional(),
+    /** Offer cli_execute_write (each call still needs the owner's approval of the exact command). */
+    CLI_ALLOW_WRITES: bool.default(false),
+  })
+  .refine((e) => !e.CLI_ENABLED || e.CLI_RUNNER_TOKEN, 'CLI_ENABLED=true needs CLI_RUNNER_TOKEN');
+
 export const lmsEnv = lmsScheduleEnv
   .extend({
     LMS_BASE_URL: z
@@ -136,6 +157,8 @@ export const approvalEnv = z.object({
 export const agentArchEnv = z.object({
   AGENT_ANSWER_MODE: z.enum(['structured', 'natural']).default('structured'),
   AGENT_TOOL_MODE: z.enum(['all', 'catalog']).default('all'),
+  /** Share of Groq's per-minute budget background runs (briefings, summaries) leave for the owner's requests. */
+  LLM_BACKGROUND_RESERVE: z.coerce.number().min(0).max(0.9).default(0.3),
   AGENT_RECENT_ACTIONS: bool.default(false),
   /** Reasoning models only (GPT-OSS). Unset = the provider default. */
   AGENT_REASONING_EFFORT: z.enum(['low', 'medium', 'high']).optional(),

@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import type { PrismaClient } from '@alfred/database';
+import { notifyHub, NOTIFY_OUTBOUND, type PrismaClient } from '@alfred/database';
 import { createLogger } from '@alfred/observability';
 import { McpToolClient } from '@alfred/mcp-client';
 import { accountFor, defaultRegistry, issueGrant } from '@alfred/permissions';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
-import { dbDescribe, resetDb, testPrisma } from '../helpers/db.js';
+import { dbDescribe, resetDb, TEST_DB_URL, testPrisma } from '../helpers/db.js';
 
 const TOKEN = 't'.repeat(40);
 
@@ -144,8 +144,10 @@ dbDescribe('third-party messaging and demo gating', () => {
   let prisma: PrismaClient;
   let srv: ReturnType<typeof createMcpHttpServer>;
   let client: McpToolClient;
+  let hub: ReturnType<typeof notifyHub>;
   beforeAll(async () => {
     prisma = testPrisma();
+    hub = notifyHub(TEST_DB_URL!, [NOTIFY_OUTBOUND]); // the real trigger wakes the waiting tool
     srv = createMcpHttpServer({
       authToken: TOKEN,
       approvalSecret: 'a'.repeat(40),
@@ -153,7 +155,12 @@ dbDescribe('third-party messaging and demo gating', () => {
       defaultTimezone: 'Asia/Karachi',
       log: createLogger({ service: 't', level: 'silent' }),
       demoTools: false,
-      assistant: { prisma, timezone: 'Asia/Karachi', thirdParty: { dailyLimit: 2 } },
+      assistant: {
+        prisma,
+        timezone: 'Asia/Karachi',
+        thirdParty: { dailyLimit: 2 },
+        outboundChanged: (ms) => hub.next(NOTIFY_OUTBOUND, ms),
+      },
     });
     const port = await new Promise<number>((r) =>
       srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),
@@ -165,6 +172,7 @@ dbDescribe('third-party messaging and demo gating', () => {
     });
   });
   afterAll(async () => {
+    await hub.close();
     await client.close();
     await srv.close();
     await prisma.$disconnect();

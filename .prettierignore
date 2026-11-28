@@ -7,3 +7,4 @@ infrastructure/nginx/certs
 .vitest
 backups
 eval-results
+packages/cli/fixtures/

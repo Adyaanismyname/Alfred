@@ -12,10 +12,18 @@ import {
   parseEnv,
 } from '@alfred/config';
 import { AgentLimits } from '@alfred/contracts';
-import { createPrisma, listen, NOTIFY_OUTBOX } from '@alfred/database';
+import {
+  createPrisma,
+  listen,
+  missingWakeupTriggers,
+  NOTIFY_OUTBOX,
+  NOTIFY_RUNS,
+  NOTIFY_SCHEDULE,
+  wakeable,
+} from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
 import { AcademicScheduler, Scheduler } from '@alfred/scheduler';
-import { RetryingProvider } from '@alfred/llm-provider';
+import { GatedProvider, RateLimitGate, RetryingProvider } from '@alfred/llm-provider';
 import { GroqProvider } from '@alfred/llm-provider/groq';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
@@ -32,6 +40,7 @@ import {
   Reaper,
   RunService,
   redisConnectionFromUrl,
+  RedisRateStore,
   startTaskWorker,
   TaskRunner,
   TaskService,
@@ -120,7 +129,14 @@ async function main() {
     }
   } else
     log.warn('tool-calling support is NOT probed at startup (set GROQ_PROBE_TOOLS=true to verify)');
-  const llm = new RetryingProvider(groq, {
+  // Shared across workers through Redis: background runs leave part of Groq's budget for the owner's requests, and a
+  // 429 seen by one worker pauses all of them until Groq's retry-after.
+  const rateStore = new RedisRateStore(redisConnectionFromUrl(env.REDIS_URL));
+  const gate = new RateLimitGate(rateStore, {
+    reserve: env.LLM_BACKGROUND_RESERVE,
+    onWait: (i) => log.info(i, 'LLM call waiting for the shared rate budget'),
+  });
+  const llm = new RetryingProvider(new GatedProvider(groq, gate), {
     maxAttempts: 4,
     baseDelayMs: 500,
     maxDelayMs: 20_000,
@@ -171,12 +187,6 @@ async function main() {
   const dispatcher = new OutboxDispatcher(prisma, queue, { log });
   const reaper = new Reaper(prisma, taskService, handlers, { log });
   dispatcher.start();
-  const wakeups = listen(
-    env.DATABASE_URL,
-    [NOTIFY_OUTBOX],
-    () => void dispatcher.wake(),
-    (e) => log.warn({ err: String(e) }, 'outbox LISTEN failed; polling only'),
-  );
   reaper.start();
   // Time-driven work runs here, in the always-on worker: scheduled briefings and responsibility follow-ups.
   const runService = new RunService(prisma, taskService);
@@ -209,10 +219,33 @@ async function main() {
       })
     : undefined;
   academic?.start();
-  const sweep = setInterval(
-    () =>
-      void approvals.sweep().catch((e) => log.error({ err: String(e) }, 'approval sweep failed')),
-    15_000,
+  void missingWakeupTriggers(prisma).then(
+    (m) =>
+      m.length &&
+      log.error({ missing: m }, 'wake-up triggers missing: consumers fall back to reconciliation'),
+    () => undefined,
+  );
+  // Approvals expire at a known time: a timer for the earliest one, re-armed when an approval is created.
+  const sweep = wakeable(
+    async () => (await approvals.sweep(), approvals.nextExpiry()),
+    (e) => log.error({ err: String(e) }, 'approval sweep failed'),
+  );
+  sweep.wake();
+  // Everything this process reacts to arrives as a NOTIFY (see docs/EVENTS.md); nothing here polls.
+  const wakeups = listen(
+    env.DATABASE_URL,
+    [NOTIFY_OUTBOX, NOTIFY_RUNS, NOTIFY_SCHEDULE],
+    (ch) => {
+      if (ch === NOTIFY_OUTBOX) {
+        dispatcher.wake();
+        reaper.wake();
+      } else if (ch === NOTIFY_RUNS) sweep.wake();
+      else {
+        scheduler.wake();
+        academic?.wake();
+      }
+    },
+    (e) => log.warn({ err: String(e) }, 'LISTEN failed; reconnecting'),
   );
 
   // --- health: used by the container health check
@@ -237,10 +270,15 @@ async function main() {
     reaper.stop();
     scheduler.stop();
     academic?.stop();
-    clearInterval(sweep);
+    sweep.stop();
     health.close();
     await worker.close(); // waits for in-flight tasks; anything cut off is recovered by the reaper
-    await Promise.allSettled([queue.close(), tools.close(), prisma.$disconnect()]);
+    await Promise.allSettled([
+      queue.close(),
+      tools.close(),
+      rateStore.close(),
+      prisma.$disconnect(),
+    ]);
     process.exit(0);
   };
   for (const s of ['SIGTERM', 'SIGINT'] as const) process.once(s, () => void shutdown(s));

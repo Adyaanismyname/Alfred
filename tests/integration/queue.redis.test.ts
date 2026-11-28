@@ -43,7 +43,7 @@ redisDescribe('BullMQ delivery (real Redis + Postgres)', () => {
       { workerId: 'bull-w' },
     );
     const worker = startTaskWorker(conn, runner, { queueName: name });
-    const dispatcher = new OutboxDispatcher(prisma, queue, { pollMs: 50 });
+    const dispatcher = new OutboxDispatcher(prisma, queue);
     try {
       const { task } = await tasks.create({ type: 't', payload: {}, correlationId: 'c' });
       dispatcher.start();

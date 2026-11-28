@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@alfred/database';
+import { wakeable, type PrismaClient, type Wakeable } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { describeApproval } from './approval-text.js';
 import type { Outbox } from './outbox.js';
@@ -30,9 +30,7 @@ const FAIL_TEXT: Record<string, string> = {
  * produces a duplicate, and nothing that happened is silently dropped.
  */
 export class Settler {
-  private timer: NodeJS.Timeout | undefined;
-  private busy = false;
-  private again = false;
+  private w: Wakeable | undefined;
   constructor(
     private readonly prisma: PrismaClient,
     private readonly outbox: Outbox,
@@ -143,26 +141,19 @@ export class Settler {
   }
 
   /** Scan now (a NOTIFY said a run or approval changed). A wake-up during a scan triggers one more scan. */
-  async wake(): Promise<void> {
-    if (this.busy) return void (this.again = true);
-    this.busy = true;
-    try {
-      do {
-        this.again = false;
-        await this.tick();
-      } while (this.again);
-    } catch (e) {
-      this.log?.error({ err: String(e) }, 'settle failed');
-    } finally {
-      this.busy = false;
-    }
+  wake(): void {
+    this.w?.wake();
   }
 
-  start(everyMs = 2000) {
-    this.timer = setInterval(() => void this.wake(), everyMs);
-    this.timer.unref?.();
+  /** No polling: every run status change and new approval raises NOTIFY `alfred_runs`, which calls wake(). */
+  start() {
+    this.w = wakeable(
+      async () => (await this.tick(), null),
+      (e) => this.log?.error({ err: String(e) }, 'settle failed'),
+    );
+    this.w.wake();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }

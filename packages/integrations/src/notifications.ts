@@ -1,4 +1,10 @@
-import { Prisma, type Notification, type PrismaClient } from '@alfred/database';
+import {
+  Prisma,
+  wakeable,
+  type Notification,
+  type PrismaClient,
+  type Wakeable,
+} from '@alfred/database';
 import { addDays, localDate, partsInZone, zonedToUtc } from './time.js';
 
 export interface NotificationPrefs {
@@ -137,7 +143,7 @@ export interface NotificationChannel {
  * configured nothing is delivered; notifications stay available through the API.
  */
 export class NotificationDispatcher {
-  private timer: NodeJS.Timeout | undefined;
+  private w: Wakeable | undefined;
   constructor(
     private readonly prisma: PrismaClient,
     private readonly channels: NotificationChannel[],
@@ -199,17 +205,33 @@ export class NotificationDispatcher {
     });
   }
 
-  start(everyMs = 5000) {
-    this.timer = setInterval(
-      () =>
-        void this.tick().catch((e) =>
-          this.o.onError?.('dispatcher tick failed', { err: String(e) }),
-        ),
-      everyMs,
+  /** When the next pending notification may go out (quiet hours, retry backoff), or null. */
+  async nextDueAt(): Promise<Date | null> {
+    const n = await this.prisma.notification.findFirst({
+      where: { status: 'PENDING' },
+      orderBy: { availableAt: 'asc' },
+      select: { availableAt: true },
+    });
+    return n?.availableAt ?? null;
+  }
+
+  /** A notification was created (NOTIFY `alfred_notifications`). */
+  wake() {
+    this.w?.wake();
+  }
+
+  /** No polling: runs on wake() and when the next deferred notification falls due. */
+  start() {
+    this.w = wakeable(
+      async () => {
+        while ((await this.tick()) >= (this.o.batch ?? 20));
+        return this.channels.length ? this.nextDueAt() : null;
+      },
+      (e) => this.o.onError?.('dispatcher tick failed', { err: String(e) }),
     );
-    this.timer.unref?.();
+    this.w.wake();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }

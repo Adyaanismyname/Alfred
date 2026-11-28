@@ -57,6 +57,7 @@ export async function runScenario(o: {
     llm: o.llm,
     variant: variantByName(o.variant),
     lms: o.scenario.lms ? new FakeMoodle() : undefined,
+    cli: o.scenario.cli,
   });
   const records: Array<{ record: TurnRecord; score: TurnScore }> = [];
   try {

@@ -69,6 +69,8 @@ export interface LlmCallOptions {
   signal?: AbortSignal;
   /** When set, the provider streams and reports text deltas (tool calls are accumulated). */
   onTextDelta?: (delta: string) => void;
+  /** Who is waiting: the owner (interactive) or nobody (background). Only affects when a call starts (gate.ts). */
+  priority?: 'interactive' | 'background';
 }
 
 export interface LlmProvider {
@@ -196,3 +198,5 @@ export class RetryingProvider implements LlmProvider {
     }
   }
 }
+
+export * from './gate.js';

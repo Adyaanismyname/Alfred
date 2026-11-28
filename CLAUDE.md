@@ -45,6 +45,13 @@ Update the status file at the end of every milestone.
   dependency; never add it (or any "baileys-*" fork) without the user's explicit approval (see docs/WHATSAPP.md).
 - Owner-only: every inbound message passes `authorize()` before anything is stored. Approvals by chat are decided by
   deterministic code (`intent.ts`), never by a model; only a message that is entirely a yes/no counts. Never widen it.
+- **Event-driven, no polling** (docs/EVENTS.md): cross-process hand-offs are a committed row + a row-level NOTIFY trigger
+  (UPDATE triggers only `WHEN` the column changed, or a consumer wakes itself forever); consumers use `wakeable()` and
+  return their next due time; `wakeable()` adds a once-a-minute reconciliation as the safety net. Never add a
+  `setInterval` loop (a test fails). Background LLM calls go through the shared rate gate (`withPriority`).
+- **CLI programs** (docs/CLI.md): policy per program in `packages/cli/src/programs/*.ts` (allowed commands, read/write,
+  refused flags), enforced in mcp-server AND again in `apps/cli-runner`, the only holder of CLI credentials. Never
+  run a CLI anywhere else, never through a shell, never store command output or model syntax as documentation.
 - Nothing is sent to WhatsApp inline: always enqueue into `channel_outbound` (idempotent key). Only the owner's chat is a recipient.
 - **Intelligence belongs to the model; the harness enforces.** Do not add keyword/regex routing, special-case conversational
   rules, per-phrase handlers or response templates to fix one bad conversation (docs/AGENT_AUDIT.md says why). Fix the

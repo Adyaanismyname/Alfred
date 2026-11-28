@@ -1,4 +1,10 @@
-import type { ChannelOutbound, PrismaClient } from '@alfred/database';
+import {
+  earliest,
+  wakeable,
+  type ChannelOutbound,
+  type PrismaClient,
+  type Wakeable,
+} from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { splitMessage, toChatText } from './chunk.js';
 import type { GroqMedia } from './media/groq.js';
@@ -59,11 +65,7 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
  * at-least-once: a crash between the provider accepting a message and us recording it can send it twice.
  */
 export class Outbox {
-  private timer: NodeJS.Timeout | undefined;
-  private busy = false;
-  private again = false;
-  private stopped = false;
-  private wake: NodeJS.Timeout | undefined;
+  private w: Wakeable | undefined;
   private lastSendAt = 0;
   private readonly now: () => Date;
   constructor(
@@ -118,31 +120,35 @@ export class Outbox {
     return r.count;
   }
 
+  /** Drain now: something was enqueued (here, or by another process via NOTIFY) or the link came back. */
+  kick() {
+    this.w?.wake();
+  }
+
   /**
-   * Drain now instead of on the next poll. Only once started (tests drive `tick` by hand). Keeps going while there is
-   * something to send, waiting out the pacing gap between messages; the interval remains the fallback.
+   * When sending can next make progress: the pacing gap or per-minute budget ends, a failed message's backoff ends,
+   * or a send cut off by a crash may be retried. null = nothing to send.
    */
-  kick(delayMs = 0) {
-    if (!this.timer || this.stopped) return;
-    clearTimeout(this.wake);
-    this.wake = setTimeout(() => {
-      if (this.busy) return void (this.again = true);
-      this.busy = true;
-      this.tick()
-        .then((r) => {
-          if (r === 'sent' || r === 'waiting')
-            this.kick(Math.max(50, this.lastSendAt + (this.o.minGapMs ?? 1500) - Date.now()));
-        })
-        .catch((e) => this.d.log?.error({ err: String(e) }, 'outbox tick failed'))
-        .finally(() => {
-          this.busy = false;
-          if (this.again) {
-            this.again = false;
-            this.kick();
-          }
-        });
-    }, delayMs);
-    this.wake.unref?.();
+  async nextDueAt(): Promise<Date | null> {
+    const p = this.d.prisma.channelOutbound;
+    const [head, sending] = await Promise.all([
+      p.findFirst({ where: { status: 'PENDING' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
+      p.findFirst({ where: { status: 'SENDING' }, orderBy: { availableAt: 'asc' } }),
+    ]);
+    const crashed = sending ? new Date(sending.availableAt.getTime() + 120_001) : null;
+    if (!head) return crashed;
+    const perMinute = this.o.perMinute ?? 20;
+    const budget = await p.findFirst({
+      where: { status: 'SENT', sentAt: { gt: new Date(this.now().getTime() - 60_000) } },
+      orderBy: { sentAt: 'desc' },
+      skip: perMinute - 1,
+    });
+    const ready = Math.max(
+      head.availableAt.getTime(),
+      this.lastSendAt + (this.o.minGapMs ?? 1500),
+      budget?.sentAt ? budget.sentAt.getTime() + 60_000 : 0,
+    );
+    return earliest(new Date(ready), crashed);
   }
 
   /** Send at most one message. */
@@ -243,19 +249,22 @@ export class Outbox {
     }
   }
 
-  start(everyMs = 1000) {
-    this.timer = setInterval(() => {
-      if (this.busy) return;
-      this.busy = true;
-      this.tick()
-        .catch((e) => this.d.log?.error({ err: String(e) }, 'outbox tick failed'))
-        .finally(() => (this.busy = false));
-    }, everyMs);
-    this.timer.unref?.();
+  /** No polling: runs on kick() and at nextDueAt only. A down link waits for the link to come back (kick). */
+  start() {
+    this.w = wakeable(
+      async () => {
+        for (;;) {
+          const r = await this.tick();
+          if (r === 'blocked') return null;
+          if (r !== 'sent') return this.nextDueAt();
+        }
+      },
+      (e) => this.d.log?.error({ err: String(e) }, 'outbox tick failed'),
+    );
+    this.w.wake();
   }
   stop() {
-    this.stopped = true;
-    if (this.timer) clearInterval(this.timer);
-    clearTimeout(this.wake);
+    this.w?.stop();
+    this.w = undefined;
   }
 }
