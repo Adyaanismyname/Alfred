@@ -172,6 +172,16 @@ export class ApprovalService {
     return { expired, resumed };
   }
 
+  /** When the next pending approval expires (sweep() then expires it and resumes its run), or null. */
+  async nextExpiry(): Promise<Date | null> {
+    const a = await this.prisma.approval.findFirst({
+      where: { status: 'PENDING' },
+      orderBy: { expiresAt: 'asc' },
+      select: { expiresAt: true },
+    });
+    return a?.expiresAt ?? null;
+  }
+
   /** Re-queue the run's task once no approval is still PENDING. Returns true if it was woken. */
   private async resumeIfDecided(tx: Tx, runId: string): Promise<boolean> {
     const [pending, decided] = await Promise.all([

@@ -915,3 +915,52 @@ model ScheduledEmail {
   @@index([status, sendAt])
   @@map("scheduled_emails")
 }
+
+/// A CLI program Alfred may run (policy lives in code: packages/cli). Tracks the installed version and docs state.
+model CliProgram {
+  name         String    @id
+  version      String?
+  /// Version the stored command docs were built from; a different installed version rebuilds them.
+  docsVersion  String?
+  docsSyncedAt DateTime? @db.Timestamptz(3)
+  lastError    String?
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
+
+  commands CliCommand[]
+
+  @@map("cli_programs")
+}
+
+/// One command's documentation, only ever from the program's own help output (never from results or the model).
+model CliCommand {
+  id         String     @id @default(uuid()) @db.Uuid
+  program    String
+  /// "pr view" (without the program name)
+  command    String
+  summary    String
+  usage      String
+  /// Flag lines exactly as documented.
+  flags      String
+  /// Parsed flags for argument validation: [{ long, short?, takesValue }].
+  flagDocs   Json
+  examples   String?
+  jsonFields String[]
+  /// Code-reviewed notes for search (from the program spec).
+  useCases   String     @default("")
+  /// read | write (from the program spec, never from documentation)
+  operation  String
+  version    String
+  /// e.g. "gh help reference", "gh pr view --help"
+  source     String
+  /// When `--help` was last read for this command (examples, JSON fields); null = reference only.
+  helpAt     DateTime?  @db.Timestamptz(3)
+  verifiedAt DateTime   @db.Timestamptz(3)
+  /// Full-text index, maintained by the registry after every write.
+  search     Unsupported("tsvector")?
+
+  cliProgram CliProgram @relation(fields: [program], references: [name], onDelete: Cascade)
+
+  @@unique([program, command])
+  @@index([search], type: Gin)
+  @@map("cli_commands")
+}

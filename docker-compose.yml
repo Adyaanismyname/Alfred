@@ -92,6 +92,10 @@ services:
       LMS_PASSWORD: ${LMS_PASSWORD:-}
       LMS_TOKEN: ${LMS_TOKEN:-}
       LMS_SYNC_INTERVAL_MINUTES: ${LMS_SYNC_INTERVAL_MINUTES:-}
+      # Command-line programs (GitHub CLI) via the cli-runner below; see docs/CLI.md. No CLI credential lives here.
+      CLI_ENABLED: ${CLI_ENABLED:-false}
+      CLI_RUNNER_TOKEN: ${CLI_RUNNER_TOKEN:-}
+      CLI_ALLOW_WRITES: ${CLI_ALLOW_WRITES:-false}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -107,7 +111,7 @@ services:
       retries: 5
     # `egress` for Google (Gmail API, OAuth) and the LMS. It is the only process that holds integration credentials;
     # in code it talks only to Google's API hosts and the configured LMS_BASE_URL origin.
-    networks: [data, egress]
+    networks: [data, egress, cli]
     # 512m: LMS documents (PDF/PPTX up to 20 MB) are parsed in this process.
     deploy: { resources: { limits: { memory: 512m, cpus: '1.0' } } }
 
@@ -171,6 +175,7 @@ services:
       AGENT_ANSWER_MODE: ${AGENT_ANSWER_MODE:-}
       AGENT_TOOL_MODE: ${AGENT_TOOL_MODE:-}
       AGENT_RECENT_ACTIONS: ${AGENT_RECENT_ACTIONS:-}
+      LLM_BACKGROUND_RESERVE: ${LLM_BACKGROUND_RESERVE:-}
       AGENT_REASONING_EFFORT: ${AGENT_REASONING_EFFORT:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_BASE_URL: ${GROQ_BASE_URL:-}
@@ -298,6 +303,36 @@ services:
     networks: [wa, egress]
     deploy: { resources: { limits: { memory: 768m, cpus: '1.5' } } }
 
+  # Runs command-line programs for the mcp-server (docs/CLI.md). The ONLY holder of GH_TOKEN. No database, no Docker
+  # socket, read-only filesystem, an empty per-run home in a small tmpfs, no shell use, nothing else to execute.
+  # Optional: started only with COMPOSE_PROFILES=cli.
+  cli-runner:
+    <<: *hardened
+    profiles: [cli]
+    build: { <<: *build, target: cli-runtime, args: { APP: cli-runner } }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLI_RUNNER_TOKEN: ${CLI_RUNNER_TOKEN:-}
+      CLI_ALLOW_WRITES: ${CLI_ALLOW_WRITES:-false}
+      GH_TOKEN: ${GH_TOKEN:-}
+    tmpfs: ['/tmp:size=64m,mode=1777']
+    pids_limit: 64
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3200/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    # `cli`: reachable only by the mcp-server. `cli_egress`: its own route to api.github.com, shared with nobody.
+    networks: [cli, cli_egress]
+    deploy: { resources: { limits: { memory: 256m, cpus: '0.5' } } }
+
 networks:
   # internal: containers here cannot reach the internet or the host network.
   data: { internal: true }
@@ -305,6 +340,10 @@ networks:
   egress: {}
   # WhatsApp gateway <-> WAHA only. Internal: nothing here is reachable from outside.
   wa: { internal: true }
+  # mcp-server <-> cli-runner only.
+  cli: { internal: true }
+  # Outbound internet for the cli-runner alone.
+  cli_egress: {}
 
 volumes:
   pgdata:

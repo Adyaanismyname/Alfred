@@ -47,7 +47,6 @@ export class WhatsAppChannel {
   readonly outbox: Outbox;
   readonly inbox: Inbox;
   readonly settler: Settler;
-  private reaper?: NodeJS.Timeout;
   private downSince?: number;
   private alerted = false;
   private alertTimer?: NodeJS.Timeout;
@@ -111,12 +110,6 @@ export class WhatsAppChannel {
     this.inbox.start();
     this.outbox.start();
     this.settler.start();
-    this.reaper = setInterval(
-      () =>
-        void this.inbox.reap().catch((e) => this.d.log?.error({ err: String(e) }, 'reap failed')),
-      30_000,
-    );
-    this.reaper.unref?.();
     await this.d.transport.start({
       onMessage: async (m) => {
         const r = await this.inbox.receive(m);
@@ -134,7 +127,6 @@ export class WhatsAppChannel {
     this.inbox.stop();
     this.outbox.stop();
     this.settler.stop();
-    if (this.reaper) clearInterval(this.reaper);
     if (this.alertTimer) clearTimeout(this.alertTimer);
     await this.d.transport.stop();
   }
@@ -171,6 +163,7 @@ export class WhatsAppChannel {
     this.d.log?.info({ state: info.state, detail: info.detail }, 'whatsapp link state');
 
     if (info.state === 'ready') {
+      this.outbox.kick(); // what queued up while the link was down goes out now
       this.downSince = undefined;
       if (this.alertTimer) clearTimeout(this.alertTimer);
       if (this.alerted) {

@@ -8,6 +8,7 @@ import { ToolsController } from './tools.controller.js';
 import {
   ApprovalsController,
   DiagnosticsController,
+  LatencyDiagnosticsController,
   ConversationsController,
   GoogleCallbackController,
   IntegrationsController,
@@ -53,6 +54,7 @@ export class AppModule {
         ConversationsController,
         WhatsAppAdminController,
         DiagnosticsController,
+        LatencyDiagnosticsController,
         IntegrationsController,
         GoogleCallbackController,
       ],

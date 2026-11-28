@@ -1,6 +1,6 @@
 import { Queue } from 'bullmq';
 import type { ConnectionOptions } from 'bullmq';
-import type { PrismaClient } from '@alfred/database';
+import { wakeable, type PrismaClient, type Wakeable } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { ENQUEUE_EVENT } from './task-service.js';
 
@@ -35,15 +35,12 @@ export function createTaskQueue(connection: ConnectionOptions, name = TASK_QUEUE
  * retried with backoff; if the process dies after queue.add, the same job id makes the retry a no-op.
  */
 export class OutboxDispatcher {
-  private timer: NodeJS.Timeout | undefined;
-  private running = false;
-  private again = false;
+  private w: Wakeable | undefined;
 
   constructor(
     private readonly prisma: PrismaClient,
     private readonly queue: Pick<Queue, 'add'>,
     private readonly o: {
-      pollMs?: number;
       batch?: number;
       addTimeoutMs?: number;
       log?: Logger;
@@ -106,29 +103,35 @@ export class OutboxDispatcher {
     });
   }
 
-  /** Deliver now (a NOTIFY said a row was committed). A wake-up during a pass triggers one more pass. */
-  async wake(): Promise<void> {
-    if (this.running) return void (this.again = true);
-    this.running = true;
-    try {
-      do {
-        this.again = false;
-        while ((await this.tick()) >= (this.o.batch ?? 50));
-      } while (this.again);
-    } catch (e) {
-      this.o.log?.error({ err: String(e) }, 'outbox tick failed');
-    } finally {
-      this.running = false;
-    }
+  /** When the next undelivered row becomes available (a retry backoff), or null when there is none. */
+  async nextDueAt(): Promise<Date | null> {
+    const r = await this.prisma.outboxEvent.findFirst({
+      where: { dispatchedAt: null },
+      orderBy: { availableAt: 'asc' },
+      select: { availableAt: true },
+    });
+    return r?.availableAt ?? null;
   }
 
+  /** Deliver now (a NOTIFY said a row was committed). */
+  wake(): void {
+    this.w?.wake();
+  }
+
+  /** No polling: runs on wake() and at the next retry time only. */
   start() {
-    this.timer = setInterval(() => void this.wake(), this.o.pollMs ?? 1000);
-    this.timer.unref?.();
+    this.w = wakeable(
+      async () => {
+        while ((await this.tick()) >= (this.o.batch ?? 50));
+        return this.nextDueAt();
+      },
+      (e) => this.o.log?.error({ err: String(e) }, 'outbox tick failed'),
+    );
+    this.w.wake();
   }
 
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }
 

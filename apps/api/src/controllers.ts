@@ -600,6 +600,91 @@ export class DiagnosticsController {
   }
 }
 
+// Real latency between two instants, for before/after comparisons of a deploy on production traffic.
+const LatencyQuery = z
+  .object({ from: z.coerce.date(), to: z.coerce.date().default(() => new Date()) })
+  .refine(
+    (q) => q.to > q.from && q.to.getTime() - q.from.getTime() <= 31 * 86_400_000,
+    'from < to, at most 31 days',
+  );
+const ms = (a: string, b: string, p = 0.5) =>
+  `percentile_cont(${p}) WITHIN GROUP (ORDER BY extract(epoch FROM (${b} - ${a})) * 1000)::int`;
+
+/** Separate controller so the route reads `/v1/diagnostics/latency`; same guard, same no-content rule. */
+@ApiTags('diagnostics')
+@ApiBearerAuth()
+@UseGuards(OwnerGuard)
+@Controller('v1/diagnostics')
+export class LatencyDiagnosticsController {
+  constructor(@Inject(SERVICES) private readonly s: Services) {}
+
+  @Get('latency')
+  @ApiOperation({
+    summary:
+      'Measured end-to-end latency on real traffic between two instants: WhatsApp replies by stage, notification delivery, message bursts',
+  })
+  async latency(@Query(new ZodPipe(LatencyQuery)) q: z.infer<typeof LatencyQuery>) {
+    const p = this.s.prisma;
+    const fix = (r: unknown[]) =>
+      r.map((x) => Object.fromEntries(Object.entries(x as object).map(([k, v]) => [k, num(v)])));
+    // Stages of a WhatsApp reply. "pause" = from the LAST message of a burst to the run being created (the typing
+    // pause plus batching); "total" = from the FIRST message to the reply being handed to WhatsApp.
+    const replies = await p.$queryRawUnsafe<unknown[]>(
+      `WITH per_run AS (
+        SELECT r.id, min(cm."receivedAt") AS first_in, max(cm."receivedAt") AS last_in, count(cm.*) AS msgs,
+               r."createdAt" AS created, t."startedAt" AS started, r."finishedAt" AS finished, o."sentAt" AS sent
+        FROM agent_runs r
+        JOIN channel_messages cm ON cm."runId" = r.id
+        LEFT JOIN tasks t ON t."runId" = r.id
+        LEFT JOIN channel_outbound o ON o."dedupeKey" = 'run:' || r.id::text || ':' || r.status::text
+        WHERE r.origin = 'whatsapp' AND r.status = 'SUCCEEDED' AND r."createdAt" >= $1 AND r."createdAt" < $2
+        GROUP BY r.id, t."startedAt", o."sentAt")
+      SELECT count(*)::int AS replies,
+        ${ms('last_in', 'created')} AS "pauseP50Ms", ${ms('last_in', 'created', 0.95)} AS "pauseP95Ms",
+        ${ms('created', 'started')} AS "queueP50Ms", ${ms('created', 'started', 0.95)} AS "queueP95Ms",
+        ${ms('started', 'finished')} AS "agentP50Ms", ${ms('started', 'finished', 0.95)} AS "agentP95Ms",
+        ${ms('finished', 'sent')} AS "deliveryP50Ms", ${ms('finished', 'sent', 0.95)} AS "deliveryP95Ms",
+        ${ms('first_in', 'sent')} AS "totalP50Ms", ${ms('first_in', 'sent', 0.95)} AS "totalP95Ms",
+        (count(*) FILTER (WHERE msgs > 1))::int AS "repliesFromBursts"
+      FROM per_run WHERE sent IS NOT NULL AND started IS NOT NULL`,
+      q.from,
+      q.to,
+    );
+    // Reminders, briefings, alerts: from when they were due (created or deferred to) to handed to WhatsApp.
+    const notes = await p.$queryRawUnsafe<unknown[]>(
+      `SELECT count(*)::int AS delivered,
+        ${ms('greatest(n."createdAt", n."availableAt")', 'o."sentAt"')} AS "deliveryP50Ms",
+        ${ms('greatest(n."createdAt", n."availableAt")', 'o."sentAt"', 0.95)} AS "deliveryP95Ms"
+      FROM notifications n JOIN channel_outbound o ON o."dedupeKey" = 'notif:' || n.id::text
+      WHERE o."sentAt" IS NOT NULL AND n."createdAt" >= $1 AND n."createdAt" < $2`,
+      q.from,
+      q.to,
+    );
+    // How the owner actually types: gaps between consecutive messages. This decides whether the pause earns its cost.
+    const gaps = await p.$queryRawUnsafe<unknown[]>(
+      `WITH g AS (
+        SELECT extract(epoch FROM ("receivedAt" - lag("receivedAt") OVER (ORDER BY "receivedAt"))) * 1000 AS gap
+        FROM channel_messages WHERE channel = 'whatsapp' AND "receivedAt" >= $1 AND "receivedAt" < $2)
+      SELECT count(gap)::int AS "messagesAfterAnother",
+        (count(*) FILTER (WHERE gap < 1000))::int AS "within1s",
+        (count(*) FILTER (WHERE gap < 2000))::int AS "within2s",
+        (count(*) FILTER (WHERE gap < 4000))::int AS "within4s",
+        (count(*) FILTER (WHERE gap < 20000))::int AS "within20s"
+      FROM g`,
+      q.from,
+      q.to,
+    );
+    return {
+      from: q.from.toISOString(),
+      to: q.to.toISOString(),
+      note: 'Production traffic only (real WhatsApp, real model). Compare a window before a deploy with one after it.',
+      whatsappReplies: fix(replies)[0],
+      notifications: fix(notes)[0],
+      messageGaps: fix(gaps)[0],
+    };
+  }
+}
+
 // ------------------------------------------------------------------ integrations
 const ConnectBody = z.object({
   features: z

@@ -91,6 +91,15 @@ export function describeApproval(a: ApprovalView, now = new Date(), tz = 'UTC'):
     typeof a0.text === 'string'
   )
     return `Want me to send this to ${a0.to}?\n\n"${clip(a0.text, 500)}"\n\nSay yes to send it or no to scrap it.`;
+  if (a.tool === 'cli_execute_write' && typeof a0.program === 'string' && Array.isArray(a0.args)) {
+    // The exact command line that will run, so the owner approves precisely that.
+    const q = (x: unknown) => {
+      const t = String(x);
+      return /^[\w@%+=:,./-]+$/.test(t) ? t : `"${t.replace(/(["\\$`])/g, '\\$1')}"`;
+    };
+    const line = clip([a0.program, ...a0.args].map(q).join(' '), 900);
+    return `Want me to run this on ${a0.program === 'gh' ? 'GitHub' : a0.program}?\n\n${line}\n\nSay yes to run it or no to cancel.`;
+  }
   const args = (a.args && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>;
   const keys = [
     ...FIELD_ORDER.filter((k) => k in args),

@@ -18,6 +18,8 @@ export interface AssistantToolDeps {
   timezone: string;
   /** Enables whatsapp_send_message (messaging people other than the owner). Off unless explicitly allowed. */
   thirdParty?: { dailyLimit: number };
+  /** Resolves on the next change to a WhatsApp outbound row (NOTIFY `alfred_outbound`) or after `ms`. */
+  outboundChanged?: (ms: number) => Promise<void>;
 }
 
 const MAX_ARTIFACT_BYTES = 512 * 1024;
@@ -503,8 +505,11 @@ export function registerAssistantTools(
           skipDuplicates: true,
         });
         const row = await a.prisma.channelOutbound.findUniqueOrThrow({ where: { dedupeKey: key } });
-        // The gateway sends it within a couple of seconds; wait briefly so the result can say what really happened.
-        for (let i = 0; i < 50; i++) {
+        // The gateway sends it within a couple of seconds; wait (for its status change, not on a timer) so the
+        // result can say what really happened.
+        const deadline = Date.now() + 25_000;
+        for (;;) {
+          const changed = a.outboundChanged?.(Math.max(0, deadline - Date.now())); // before the read: no lost wake-up
           const r = await a.prisma.channelOutbound.findUniqueOrThrow({ where: { id: row.id } });
           if (r.status === 'SENT')
             return { outboundId: r.id, to: `+${digits}`, status: 'sent' as const };
@@ -512,7 +517,8 @@ export function registerAssistantTools(
             throw new ToolInputError(
               `WhatsApp could not send it (${r.lastError ?? 'unknown error'})`,
             );
-          await new Promise((res) => setTimeout(res, 500));
+          if (!changed || Date.now() >= deadline) break;
+          await changed;
         }
         return { outboundId: row.id, to: `+${digits}`, status: 'queued' as const };
       },

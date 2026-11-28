@@ -17,6 +17,9 @@
       "path": "packages/toolkit"
     },
     {
+      "path": "packages/cli"
+    },
+    {
       "path": "packages/llm-provider"
     },
     {
@@ -54,6 +57,9 @@
     },
     {
       "path": "apps/mcp-server"
+    },
+    {
+      "path": "apps/cli-runner"
     },
     {
       "path": "apps/whatsapp-gateway"

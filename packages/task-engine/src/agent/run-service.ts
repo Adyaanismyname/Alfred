@@ -5,6 +5,9 @@ import type { TaskService } from '../task-service.js';
 
 export const AGENT_RUN_TASK = 'agent.run';
 
+/** The owner is waiting on these: they go ahead of briefings, syncs and other background work in the queue. */
+export const INTERACTIVE_PRIORITY = 100;
+
 export interface StartRun {
   message: string;
   origin: 'whatsapp' | 'api' | 'scheduler' | 'system';
@@ -76,7 +79,9 @@ export class RunService {
             type: AGENT_RUN_TASK,
             payload: { runId: run.id, profile: run.profile },
             correlationId,
-            priority: r.priority ?? 0,
+            priority:
+              r.priority ??
+              (r.origin === 'whatsapp' || r.origin === 'api' ? INTERACTIVE_PRIORITY : 0),
             runId: run.id,
             maxAttempts: 3,
           },

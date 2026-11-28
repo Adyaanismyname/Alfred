@@ -19,6 +19,9 @@ import {
 } from '@alfred/task-engine';
 import { createLms } from '../../apps/mcp-server/src/lms-setup.js';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
+import { PROGRAMS } from '@alfred/cli';
+import { CliRegistry } from '../../apps/mcp-server/src/cli/registry.js';
+import { FakeGhRunner } from '../helpers/fake-gh-runner.js';
 import type { FakeMoodle } from '../helpers/fake-moodle.js';
 import { ORIGIN, PASSWORD, USERNAME } from '../helpers/fake-moodle.js';
 import { randomBytes } from 'node:crypto';
@@ -79,6 +82,8 @@ export interface StackOptions {
   onRetry?: () => void;
   /** Connect a synthetic Moodle LMS (already synced when the scenario starts). */
   lms?: FakeMoodle;
+  /** Connect the CLI tools to a stand-in runner (real gh documentation, canned output for repo o/r). */
+  cli?: boolean;
 }
 
 /** The production path, minus the WhatsApp transport: real MCP tools, real database, real handler, real history. */
@@ -122,6 +127,13 @@ export class Stack {
         )
       : undefined;
     if (lms) await lms.sync.run();
+    let cli: Parameters<typeof createMcpHttpServer>[0]['cli'];
+    if (o.cli) {
+      const runner = new FakeGhRunner();
+      const registry = new CliRegistry(prisma, runner, PROGRAMS);
+      await registry.syncAll();
+      cli = { prisma, registry, runner, programs: PROGRAMS, allowWrites: true };
+    }
     const srv = createMcpHttpServer({
       authToken: TOKEN,
       approvalSecret: SECRET,
@@ -132,6 +144,7 @@ export class Stack {
       memory: { memory: memories },
       assistant: { prisma, timezone: TZ, thirdParty: { dailyLimit: 50 } },
       lms,
+      cli,
     });
     const port = await new Promise<number>((r) =>
       srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),

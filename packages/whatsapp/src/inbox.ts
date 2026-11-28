@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { ChannelMessage, PrismaClient } from '@alfred/database';
+import {
+  earliest,
+  wakeable,
+  type ChannelMessage,
+  type PrismaClient,
+  type Wakeable,
+} from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import {
   ApprovalAlreadyDecidedError,
@@ -54,9 +60,7 @@ class UserFacing extends Error {}
 export class Inbox {
   private readonly channel: string;
   private readonly now: () => Date;
-  private timer: NodeJS.Timeout | undefined;
-  private soon: NodeJS.Timeout | undefined;
-  private busy = false;
+  private w: Wakeable | undefined;
   constructor(
     private readonly d: InboxDeps,
     private readonly o: InboxOptions,
@@ -111,8 +115,6 @@ export class Inbox {
     void this.d.transport.markRead?.(m.replyTo, [m.id])?.catch(() => undefined);
     try {
       await this.prepare(m, kind);
-      // Act exactly when the quiet period ends instead of on the next poll (+ a margin for DB/process clock skew).
-      this.flushSoon((this.o.quietMs ?? 2000) + 50);
     } catch (e) {
       await this.fail(
         m.id,
@@ -122,6 +124,7 @@ export class Inbox {
         e,
       );
     }
+    this.w?.wake(); // buffered messages may now be ready (or waiting on this one no longer)
     return 'accepted';
   }
 
@@ -501,29 +504,46 @@ export class Inbox {
     });
   }
 
-  private tick() {
-    if (this.busy) return;
-    this.busy = true;
-    this.flush()
-      .catch((e) => this.d.log?.error({ err: String(e) }, 'inbox flush failed'))
-      .finally(() => (this.busy = false));
+  /** The next moment the inbox has something to do: a batch's quiet period or wait limit ends, or a stuck row times out. */
+  async nextDueAt(): Promise<Date | null> {
+    const now = this.now().getTime();
+    const at = async (status: ChannelMessage['status'], extra: object, offset: number) => {
+      const r = await this.d.prisma.channelMessage.aggregate({
+        where: { channel: this.channel, status, ...extra },
+        _min: { receivedAt: true },
+        _max: { receivedAt: true },
+      });
+      const min = r._min?.receivedAt;
+      return min ? { min: min.getTime() + offset, max: r._max!.receivedAt!.getTime() } : null;
+    };
+    const buffered = await at('BUFFERED', {}, this.o.maxWaitMs ?? 20_000);
+    // +50 ms: a margin for DB/process clock skew. A quiet period already over waits for the message in progress,
+    // which wakes the inbox when it is done.
+    const quietAt = buffered ? buffered.max + (this.o.quietMs ?? 2000) + 50 : undefined;
+    const stuck = await at('RECEIVED', {}, 180_000);
+    const orphan = await at('DISPATCHED', { runId: null }, 120_000);
+    return earliest(
+      quietAt && quietAt > now ? new Date(quietAt) : null,
+      buffered ? new Date(buffered.min) : null,
+      stuck ? new Date(stuck.min) : null,
+      orphan ? new Date(orphan.min) : null,
+    );
   }
 
-  /** Only once started (tests call `flush` by hand); the 1 s interval stays as the fallback. */
-  private flushSoon(ms: number) {
-    if (!this.timer) return;
-    clearTimeout(this.soon);
-    this.soon = setTimeout(() => this.tick(), ms);
-    this.soon.unref?.();
-  }
-
+  /** No polling: runs when a message arrives and when nextDueAt says something falls due. */
   start() {
-    this.timer = setInterval(() => this.tick(), 1000);
-    this.timer.unref?.();
+    this.w = wakeable(
+      async () => {
+        await this.reap();
+        while ((await this.flush()) > 0);
+        return this.nextDueAt();
+      },
+      (e) => this.d.log?.error({ err: String(e) }, 'inbox flush failed'),
+    );
+    this.w.wake();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
-    clearTimeout(this.soon);
-    this.timer = undefined;
+    this.w?.stop();
+    this.w = undefined;
   }
 }

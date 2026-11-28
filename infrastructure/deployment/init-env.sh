@@ -24,6 +24,7 @@ render() {
     -e "s|^API_OWNER_TOKEN=.*|API_OWNER_TOKEN=$(gen)|" \
     -e "s|^MCP_AUTH_TOKEN=.*|MCP_AUTH_TOKEN=$(gen)|" \
     -e "s|^APPROVAL_SIGNING_SECRET=.*|APPROVAL_SIGNING_SECRET=$(gen)|" \
+    -e "s|^CLI_RUNNER_TOKEN=.*|CLI_RUNNER_TOKEN=$(gen)|" \
     .env.example
 }
 

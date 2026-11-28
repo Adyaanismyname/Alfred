@@ -21,7 +21,7 @@ function setup(routes: Record<string, (init?: RequestInit) => Response> = {}) {
     apiKey: 'api-key',
     hmacKey: KEY,
     fetch: f,
-    pollMs: 3_600_000,
+    retryMs: 3_600_000,
   });
   const start = () =>
     t.start({ onMessage: async (m) => void msgs.push(m), onLink: (i) => void links.push(i) });

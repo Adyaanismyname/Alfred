@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@alfred/database';
+import { earliest, wakeable, type PrismaClient, type Wakeable } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import type { TaskHandler } from './runner.js';
 import type { TaskService } from './task-service.js';
@@ -11,9 +11,13 @@ export interface ReaperOptions {
   log?: Logger;
 }
 
-/** Periodic housekeeping. Every method is idempotent and safe to run on several workers at once. */
+/**
+ * Crash recovery. A dead worker cannot announce its death, so this is the one place where silence (a missing
+ * heartbeat) is the signal. Still no fixed interval: it sleeps until the earliest moment something could have gone
+ * stale, and is woken when work is queued. Idle system = no queries. Every method is idempotent.
+ */
 export class Reaper {
-  private timer: NodeJS.Timeout | undefined;
+  private w: Wakeable | undefined;
   constructor(
     private readonly prisma: PrismaClient,
     private readonly tasks: TaskService,
@@ -103,16 +107,51 @@ export class Reaper {
     await this.purgeNonces();
   }
 
-  start(everyMs = 15_000) {
-    this.timer = setInterval(
-      () =>
-        void this.tick().catch((e) => this.o.log?.error({ err: String(e) }, 'reaper tick failed')),
-      everyMs,
+  /** The earliest moment a running task could go stale, a queued one count as lost, or a nonce expire. */
+  async nextDueAt(): Promise<Date | null> {
+    const staleMs = this.o.staleMs ?? 60_000;
+    const lostMs = this.o.lostQueuedMs ?? 5 * 60_000;
+    const [running, queued, nonce] = await Promise.all([
+      this.prisma.task.findMany({
+        where: { status: 'RUNNING' },
+        select: { heartbeatAt: true, startedAt: true },
+      }),
+      this.prisma.task.findFirst({
+        where: { status: 'QUEUED' },
+        orderBy: { updatedAt: 'asc' },
+        select: { updatedAt: true, availableAt: true },
+      }),
+      this.prisma.consumedNonce.findFirst({
+        orderBy: { expiresAt: 'asc' },
+        select: { expiresAt: true },
+      }),
+    ]);
+    const beat = running
+      .map((t) => (t.heartbeatAt ?? t.startedAt)?.getTime())
+      .filter((x): x is number => x !== undefined);
+    return earliest(
+      beat.length ? new Date(Math.min(...beat) + staleMs + 1) : null,
+      queued
+        ? new Date(Math.max(queued.updatedAt.getTime(), queued.availableAt.getTime()) + lostMs + 1)
+        : null,
+      nonce ? new Date(nonce.expiresAt.getTime() + 1) : null,
     );
-    this.timer.unref?.();
+  }
+
+  /** Work was queued (NOTIFY `alfred_outbox`): re-arm for it. */
+  wake() {
+    this.w?.wake();
+  }
+
+  start() {
+    this.w = wakeable(
+      async () => (await this.tick(), this.nextDueAt()),
+      (e) => this.o.log?.error({ err: String(e) }, 'reaper tick failed'),
+    );
+    this.w.wake();
   }
 
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }

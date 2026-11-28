@@ -134,6 +134,7 @@ dbDescribe('scheduler (database-backed)', () => {
     );
     const a = await prisma.automation.findFirstOrThrow();
     expect(a.nextRunAt!.toISOString()).toBe('2026-11-29T03:00:00.000Z');
+    expect(await sched.nextDueAt()).toEqual(a.nextRunAt); // the only timer armed: no polling in between
   });
 
   it('runs a briefing the owner described with their own request as the task', async () => {

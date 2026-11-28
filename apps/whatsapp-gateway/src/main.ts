@@ -1,6 +1,13 @@
 import { createServer } from 'node:http';
 import { approvalEnv, baseEnv, databaseEnv, parseEnv, whatsappEnv } from '@alfred/config';
-import { createPrisma, listen, NOTIFY_RUNS } from '@alfred/database';
+import {
+  createPrisma,
+  listen,
+  missingWakeupTriggers,
+  NOTIFY_NOTIFICATIONS,
+  NOTIFY_OUTBOUND,
+  NOTIFY_RUNS,
+} from '@alfred/database';
 import { CredentialCipher, NotificationDispatcher } from '@alfred/integrations';
 import { createLogger } from '@alfred/observability';
 import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
@@ -139,14 +146,26 @@ async function main() {
     res.writeHead(404).end();
   }).listen(env.WHATSAPP_WEBHOOK_PORT, '0.0.0.0');
 
+  void missingWakeupTriggers(prisma).then(
+    (m) =>
+      m.length &&
+      log.error({ missing: m }, 'wake-up triggers missing: consumers fall back to reconciliation'),
+    () => undefined,
+  );
   await channel.start();
+  dispatcher.start();
+  // Everything this process reacts to from other processes arrives as a NOTIFY; nothing here polls.
   const wakeups = listen(
     env.DATABASE_URL,
-    [NOTIFY_RUNS],
-    () => void channel.settler.wake(),
-    (e) => log.warn({ err: String(e) }, 'run LISTEN failed; polling only'),
+    [NOTIFY_RUNS, NOTIFY_NOTIFICATIONS, NOTIFY_OUTBOUND],
+    (ch) =>
+      ch === NOTIFY_RUNS
+        ? channel.settler.wake()
+        : ch === NOTIFY_NOTIFICATIONS
+          ? dispatcher.wake()
+          : channel.outbox.kick(),
+    (e) => log.warn({ err: String(e) }, 'LISTEN failed; reconnecting'),
   );
-  dispatcher.start();
   log.info(
     { provider: transport.name, owners: canonicalId(phone) ? 1 : 0 },
     'whatsapp channel started',

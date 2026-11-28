@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { Prisma, PrismaClient } from '@alfred/database';
+import {
+  earliest,
+  wakeable,
+  type Prisma,
+  type PrismaClient,
+  type Wakeable,
+} from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { formatLocal } from '@alfred/toolkit';
 import { nextBriefingRun } from './briefing.js';
@@ -106,8 +112,7 @@ const NOT_SUBMITTED = new Set(['new', 'reopened', 'draft']);
  * message has a dedupe key, so a restart or repeated tick never repeats anything.
  */
 export class AcademicScheduler {
-  private timer: NodeJS.Timeout | undefined;
-  private busy = false;
+  private w: Wakeable | undefined;
   private lastSlot = -1;
   constructor(private readonly d: AcademicSchedulerDeps) {}
   private now() {
@@ -521,24 +526,64 @@ export class AcademicScheduler {
     return lines.join('\n');
   }
 
-  start(everyMs = 60_000) {
-    const run = () => {
-      if (this.busy) return;
-      this.busy = true;
-      void this.tick()
-        .catch((e) =>
-          this.d.log?.error(
-            { err: e instanceof Error ? e.message : String(e) },
-            'academic scheduler tick failed',
-          ),
+  /**
+   * The next moment something academic falls due: the next sync slot (Moodle cannot push, so syncing on a clock is
+   * the one deliberate schedule), a reminder lead time, a deadline passing (overdue), the briefing. New LMS changes
+   * and preference changes are not waited for: they raise NOTIFY `alfred_schedule`, which calls wake().
+   */
+  async nextDueAt(): Promise<Date | null> {
+    const now = this.now();
+    const t = now.getTime();
+    const p = await readAcademicPrefs(this.d.prisma);
+    if (await this.d.prisma.recordChange.count({ where: { notifiedAt: null }, take: 1 }))
+      return now;
+    const sync = this.d.sync
+      ? new Date((this.lastSlot + 1) * this.d.sync.intervalMinutes * 60_000)
+      : null;
+    const briefing = p.briefing
+      ? nextBriefingRun(
+          {
+            time: p.briefing.time,
+            days:
+              p.briefing.cadence === 'weekly' ? [p.briefing.weekday ?? 1] : [0, 1, 2, 3, 4, 5, 6],
+            timezone: this.d.timezone,
+          },
+          now,
         )
-        .finally(() => (this.busy = false));
-    };
-    run();
-    this.timer = setInterval(run, everyMs);
-    this.timer.unref?.();
+      : null;
+    let work: Date | null = null;
+    if (p.reminderHours.length || p.overdue) {
+      for (const r of await this.openWork({ dueAt: { gt: now } })) {
+        if (DONE(r)) continue;
+        const due = r.dueAt!.getTime();
+        const at = [
+          ...(p.overdue ? [due + 1000] : []),
+          ...p.reminderHours.map((h) => due - h * 3600_000),
+        ];
+        for (const x of at) if (x > t) work = earliest(work, new Date(x));
+      }
+    }
+    return earliest(sync, briefing, work);
+  }
+
+  /** LMS data or preferences changed (NOTIFY `alfred_schedule`). */
+  wake() {
+    this.w?.wake();
+  }
+
+  /** No polling: runs on wake() and at nextDueAt only. */
+  start() {
+    this.w = wakeable(
+      async () => (await this.tick(), this.nextDueAt()),
+      (e) =>
+        this.d.log?.error(
+          { err: e instanceof Error ? e.message : String(e) },
+          'academic scheduler tick failed',
+        ),
+    );
+    this.w.wake();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    this.w?.stop();
   }
 }

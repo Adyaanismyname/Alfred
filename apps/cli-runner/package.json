@@ -1,0 +1,17 @@
+{
+  "name": "@alfred/cli-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/main.js",
+    "dev": "tsx watch src/main.ts"
+  },
+  "dependencies": {
+    "@alfred/cli": "workspace:*",
+    "@alfred/config": "workspace:*",
+    "@alfred/observability": "workspace:*"
+  }
+}

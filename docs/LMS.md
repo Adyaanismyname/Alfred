@@ -101,7 +101,7 @@ Not used: completion-status functions (course progress comes from the course lis
 
 ## Notifications (all deterministic, no model involved)
 
-Built by `AcademicScheduler` (agent-worker, every minute) from `record_changes` and your preferences
+Built by `AcademicScheduler` (agent-worker; woken by new LMS changes and preference changes, and at each reminder, deadline and briefing time) from `record_changes` and your preferences
 (`lms_notification_preferences`, stored in `settings` key `lms.notifications`):
 
 - new assignments / quizzes / announcements / materials, deadline changes, released grades: one grouped message per

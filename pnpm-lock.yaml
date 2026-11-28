@@ -319,8 +319,23 @@ importers:
         specifier: 5.0.6
         version: 5.0.6
 
+  apps/cli-runner:
+    dependencies:
+      '@alfred/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@alfred/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@alfred/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
+
   apps/mcp-server:
     dependencies:
+      '@alfred/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       '@alfred/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -393,6 +408,8 @@ importers:
       ajv:
         specifier: 8.20.0
         version: 8.20.0
+
+  packages/cli: {}
 
   packages/config:
     dependencies:

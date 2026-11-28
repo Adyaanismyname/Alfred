@@ -1,5 +1,5 @@
 import { ToolPolicy } from '@alfred/contracts';
-import { codingDefs, integrationDefs, utilityDefs } from './manifest-integrations.js';
+import { cliDefs, codingDefs, integrationDefs, utilityDefs } from './manifest-integrations.js';
 
 import type { ToolDef } from './manifest-integrations.js';
 
@@ -47,6 +47,7 @@ const defs: ToolDef[] = [
   ...integrationDefs,
   ...codingDefs,
   ...utilityDefs,
+  ...cliDefs,
   // Restricted example: registered so it is *known and denied*, never executable.
   {
     name: 'admin_rotate_credentials',
