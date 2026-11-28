@@ -567,13 +567,26 @@ model CalendarEventRef {
 }
 
 model AcademicCourse {
-  id         String   @id @default(uuid()) @db.Uuid
-  accountId  String   @db.Uuid
-  externalId String
-  code       String?
-  name       String
-  term       String?
-  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+  id               String    @id @default(uuid()) @db.Uuid
+  accountId        String    @db.Uuid
+  externalId       String
+  code             String?
+  name             String
+  term             String?
+  startAt          DateTime? @db.Timestamptz(3)
+  endAt            DateTime? @db.Timestamptz(3)
+  /// In progress now (Moodle's own timeline classification when available, else derived from the dates).
+  current          Boolean   @default(true)
+  /// Course contacts (teachers) as Moodle lists them.
+  teachers         String[]
+  /// Completion percentage Moodle reports for the owner (null when completion tracking is off).
+  progress         Int?
+  /// Last time a course listing contained this course; `removedAt` = a complete listing no longer did.
+  lastSeenAt       DateTime? @db.Timestamptz(3)
+  removedAt        DateTime? @db.Timestamptz(3)
+  /// Moodle `timemodified` cursor for core_course_get_updates_since (incremental content sync).
+  contentsSyncedAt DateTime? @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
 
   account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   records AcademicRecord[]
@@ -588,6 +601,8 @@ enum AcademicKind {
   QUIZ
   GRADE
   MATERIAL
+  /// Calendar event that is not an assignment or quiz already tracked as its own record.
+  EVENT
 }
 
 model AcademicRecord {
@@ -600,7 +615,16 @@ model AcademicRecord {
   body          String?
   dueAt         DateTime?    @db.Timestamptz(3)
   openAt        DateTime?    @db.Timestamptz(3)
+  /// Assignment cut-off date or quiz close time.
+  closeAt       DateTime?    @db.Timestamptz(3)
   postedAt      DateTime?    @db.Timestamptz(3)
+  /// Raw per-user state: assignment new|draft|submitted|reopened|offline|unknown; quiz none|inprogress|finished|unknown;
+  /// grade graded|not_graded|hidden. Display status (e.g. overdue) is derived at read time, never stored.
+  status        String?
+  /// Course-module id: joins calendar events, completion and files to their activity.
+  cmid          String?
+  /// Kind-specific details (attachments, section, file reference, feedback...). Never holds a token.
+  data          Json?
   score         Float?
   maxScore      Float?
   url           String?
@@ -610,6 +634,8 @@ model AcademicRecord {
   firstSeenAt   DateTime     @default(now()) @db.Timestamptz(3)
   lastSeenAt    DateTime     @db.Timestamptz(3)
   lastChangedAt DateTime     @db.Timestamptz(3)
+  /// A complete listing of its course no longer contained it (deleted or hidden upstream). A failed fetch never sets this.
+  removedAt     DateTime?    @db.Timestamptz(3)
 
   account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   course  AcademicCourse     @relation(fields: [courseId], references: [id], onDelete: Cascade)
@@ -622,17 +648,21 @@ model AcademicRecord {
 }
 
 model RecordChange {
-  id       Int      @id @default(autoincrement())
-  recordId String   @db.Uuid
-  at       DateTime @default(now()) @db.Timestamptz(3)
-  /// CREATED | UPDATED
-  change   String
+  id         Int       @id @default(autoincrement())
+  recordId   String    @db.Uuid
+  at         DateTime  @default(now()) @db.Timestamptz(3)
+  /// CREATED | UPDATED | REMOVED | RESTORED
+  change     String
   /// Only the fields that changed: { field: [before, after] }
-  diff     Json?
+  diff       Json?
+  /// Considered for an owner notification (announced, grouped, or skipped by preferences). Set at creation for the
+  /// first sync, so historical coursework never floods WhatsApp.
+  notifiedAt DateTime? @db.Timestamptz(3)
 
   record AcademicRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
 
   @@index([recordId, id])
+  @@index([notifiedAt])
   @@map("record_changes")
 }
 

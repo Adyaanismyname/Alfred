@@ -657,19 +657,25 @@ function tools(): ToolDef[] {
 
     // ---- LMS (read-only)
     {
-      name: 'lms_get_courses',
+      name: 'lms_courses',
       input: obj({}),
       output: obj({ courses: arr, freshness: { type: 'object' } }, ['courses']),
       run: (_a, w) => lms(w, { courses: COURSES }),
     },
     {
-      name: 'lms_get_assignments',
+      name: 'lms_course_overview',
       input: obj({ course: str }),
-      output: obj({ assignments: arr, freshness: { type: 'object' } }, ['assignments']),
-      run: (a, w) => lms(w, { assignments: byCourse(ASSIGNMENTS, a.course) }),
+      output: obj({ assignments: arr, quizzes: arr, freshness: { type: 'object' } }, [
+        'assignments',
+      ]),
+      run: (a, w) =>
+        lms(w, {
+          assignments: byCourse(ASSIGNMENTS, a.course),
+          quizzes: byCourse(QUIZZES, a.course),
+        }),
     },
     {
-      name: 'lms_get_deadlines',
+      name: 'lms_deadlines',
       input: obj({ days: int(1, 90) }),
       output: obj({ deadlines: arr, freshness: { type: 'object' } }, ['deadlines']),
       run: (a, w) =>
@@ -697,25 +703,19 @@ function tools(): ToolDef[] {
         }),
     },
     {
-      name: 'lms_get_announcements',
+      name: 'lms_announcements',
       input: obj({ course: str }),
       output: obj({ announcements: arr, freshness: { type: 'object' } }, ['announcements']),
       run: (a, w) => lms(w, { announcements: byCourse(ANNOUNCEMENTS, a.course) }),
     },
     {
-      name: 'lms_get_quizzes',
-      input: obj({ course: str }),
-      output: obj({ quizzes: arr, freshness: { type: 'object' } }, ['quizzes']),
-      run: (a, w) => lms(w, { quizzes: byCourse(QUIZZES, a.course) }),
-    },
-    {
-      name: 'lms_get_grades',
+      name: 'lms_grades',
       input: obj({ course: str }),
       output: obj({ grades: arr, freshness: { type: 'object' } }, ['grades']),
       run: (a, w) => lms(w, { grades: byCourse(GRADES, a.course) }),
     },
     {
-      name: 'lms_search',
+      name: 'lms_search_materials',
       input: obj({ query: str }, ['query']),
       output: obj({ results: arr, freshness: { type: 'object' } }, ['results']),
       run: (a, w) =>

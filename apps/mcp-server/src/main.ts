@@ -1,4 +1,4 @@
-import { baseEnv, embeddingsEnv, googleEnv, mcpServerEnv, parseEnv } from '@alfred/config';
+import { baseEnv, embeddingsEnv, googleEnv, lmsEnv, mcpServerEnv, parseEnv } from '@alfred/config';
 import { createPrisma, PostgresNonceStore } from '@alfred/database';
 import { AccountService, CredentialCipher, NotificationService } from '@alfred/integrations';
 import {
@@ -9,12 +9,14 @@ import {
 } from '@alfred/integrations/google';
 import { MemoryService, OpenAiCompatibleEmbeddings } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
+import { createLms } from './lms-setup.js';
 import { createMcpHttpServer } from './server.js';
 import { ScheduledEmailSender } from './tools/gmail.js';
 
 const env = parseEnv(baseEnv.extend(mcpServerEnv.shape));
 const emb = parseEnv(embeddingsEnv);
 const g = parseEnv(googleEnv);
+const lmsCfg = parseEnv(lmsEnv);
 const log = createLogger({ service: 'mcp-server', level: env.LOG_LEVEL });
 
 const prisma = createPrisma(env.DATABASE_URL);
@@ -62,6 +64,15 @@ if (g.GOOGLE_CLIENT_ID) {
   sender.start();
 }
 
+// LMS (Moodle, read-only): on only with LMS_ENABLED=true. The worker schedules syncs through the lms_refresh tool.
+const lms = lmsCfg.LMS_ENABLED
+  ? await createLms(prisma, lmsCfg, {
+      timezone: env.USER_TIMEZONE,
+      log,
+      notifications: new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE }),
+    })
+  : undefined;
+
 const s = createMcpHttpServer({
   authToken: env.MCP_AUTH_TOKEN,
   approvalSecret: env.APPROVAL_SIGNING_SECRET,
@@ -72,6 +83,7 @@ const s = createMcpHttpServer({
   memory: { memory },
   demoTools: env.ENABLE_DEMO_TOOLS,
   google,
+  lms,
   assistant: {
     prisma,
     timezone: env.USER_TIMEZONE,
@@ -83,7 +95,12 @@ const s = createMcpHttpServer({
 
 s.http.listen(env.MCP_PORT, '0.0.0.0', () =>
   log.info(
-    { port: env.MCP_PORT, semanticSearch: Boolean(embedder), gmail: Boolean(google) },
+    {
+      port: env.MCP_PORT,
+      semanticSearch: Boolean(embedder),
+      gmail: Boolean(google),
+      lms: Boolean(lms),
+    },
     'mcp server listening (private network only)',
   ),
 );

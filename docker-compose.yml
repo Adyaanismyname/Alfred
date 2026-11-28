@@ -86,6 +86,12 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
       CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
+      LMS_ENABLED: ${LMS_ENABLED:-false}
+      LMS_BASE_URL: ${LMS_BASE_URL:-}
+      LMS_USERNAME: ${LMS_USERNAME:-}
+      LMS_PASSWORD: ${LMS_PASSWORD:-}
+      LMS_TOKEN: ${LMS_TOKEN:-}
+      LMS_SYNC_INTERVAL_MINUTES: ${LMS_SYNC_INTERVAL_MINUTES:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -99,9 +105,11 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    # `egress` for Google (Gmail API, OAuth token exchange). It is the only process that holds integration tokens.
+    # `egress` for Google (Gmail API, OAuth) and the LMS. It is the only process that holds integration credentials;
+    # in code it talks only to Google's API hosts and the configured LMS_BASE_URL origin.
     networks: [data, egress]
-    deploy: { resources: { limits: { memory: 384m, cpus: '1.0' } } }
+    # 512m: LMS documents (PDF/PPTX up to 20 MB) are parsed in this process.
+    deploy: { resources: { limits: { memory: 512m, cpus: '1.0' } } }
 
   api:
     <<: *hardened
@@ -184,6 +192,9 @@ services:
       AGENT_MAX_COST_USD: ${AGENT_MAX_COST_USD:-}
       AGENT_MAX_PARALLEL_TOOLS: ${AGENT_MAX_PARALLEL_TOOLS:-}
       AGENT_MAX_DELEGATION_DEPTH: ${AGENT_MAX_DELEGATION_DEPTH:-}
+      # Schedules the LMS sync (through mcp-server's lms_refresh); never sees LMS credentials.
+      LMS_ENABLED: ${LMS_ENABLED:-false}
+      LMS_SYNC_INTERVAL_MINUTES: ${LMS_SYNC_INTERVAL_MINUTES:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }

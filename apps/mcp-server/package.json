@@ -13,7 +13,8 @@
   "scripts": {
     "build": "tsc -b",
     "start": "node dist/main.js",
-    "dev": "tsx watch src/main.ts"
+    "dev": "tsx watch src/main.ts",
+    "lms:check": "node dist/lms-check.js"
   },
   "dependencies": {
     "@alfred/config": "workspace:*",

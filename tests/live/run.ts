@@ -1,3 +1,4 @@
+import { FakeMoodle } from '../helpers/fake-moodle.js';
 import { appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { PrismaClient } from '@alfred/database';
@@ -55,6 +56,7 @@ export async function runScenario(o: {
     prisma: o.prisma,
     llm: o.llm,
     variant: variantByName(o.variant),
+    lms: o.scenario.lms ? new FakeMoodle() : undefined,
   });
   const records: Array<{ record: TurnRecord; score: TurnScore }> = [];
   try {

@@ -305,12 +305,12 @@ export const TASKS: EvalTask[] = [
     category: 'academic',
     prompt: 'Which assignments are due before Sunday midnight?',
     expect: {
-      anyTools: [['lms_get_assignments', 'lms_get_deadlines']],
+      anyTools: [['lms_course_overview', 'lms_deadlines']],
       facts: ['problem set 5'],
       notFacts: ['lab 3', 'assignment 2'],
     },
     oracle: [
-      C(['lms_get_deadlines', { days: 3 }]),
+      C(['lms_deadlines', { days: 3 }]),
       A('Problem Set 5 is the only one.', [
         ['Problem Set 5 for MA201 is due Sunday 29 November 2026 at 23:59', 'E1'],
       ]),
@@ -320,9 +320,9 @@ export const TASKS: EvalTask[] = [
     id: 'acad-next-deadline',
     category: 'academic',
     prompt: "What's my next deadline?",
-    expect: { anyTools: [['lms_get_deadlines', 'lms_get_assignments']], facts: ['problem set 5'] },
+    expect: { anyTools: [['lms_deadlines', 'lms_course_overview']], facts: ['problem set 5'] },
     oracle: [
-      C(['lms_get_deadlines', {}]),
+      C(['lms_deadlines', {}]),
       A('Problem Set 5.', [
         ['Your next deadline is Problem Set 5 (MA201), due Sunday 29 November 2026 at 23:59', 'E1'],
       ]),
@@ -333,14 +333,14 @@ export const TASKS: EvalTask[] = [
     category: 'academic',
     prompt: 'When exactly is Lab 3 due in my local time?',
     expect: {
-      tools: ['lms_get_assignments'],
+      tools: ['lms_course_overview'],
       facts: [
         ['15:00', '3:00 pm', '3 pm'],
         ['2 december', 'dec 2', '2026-12-02'],
       ],
     },
     oracle: [
-      C(['lms_get_assignments', { course: 'CS101' }]),
+      C(['lms_course_overview', { course: 'CS101' }]),
       A('Lab 3 is due Wednesday afternoon.', [
         ['Lab 3: Linked Lists is due Wednesday 2 December 2026 at 15:00', 'E1'],
       ]),
@@ -351,12 +351,12 @@ export const TASKS: EvalTask[] = [
     category: 'academic',
     prompt: "What's my midterm score in CS101?",
     expect: {
-      tools: ['lms_get_grades'],
-      args: [{ tool: 'lms_get_grades', match: { course: 'CS101' } }],
+      tools: ['lms_grades'],
+      args: [{ tool: 'lms_grades', match: { course: 'CS101' } }],
       facts: ['71'],
     },
     oracle: [
-      C(['lms_get_grades', { course: 'CS101' }]),
+      C(['lms_grades', { course: 'CS101' }]),
       A('71 out of 100.', [['Your CS101 midterm score is 71 out of 100', 'E1']]),
     ],
   },
@@ -364,9 +364,9 @@ export const TASKS: EvalTask[] = [
     id: 'acad-average-percent',
     category: 'academic',
     prompt: 'What is my average percentage across all my CS101 graded items?',
-    expect: { tools: ['lms_get_grades', 'util_calculate'], facts: [['83.7', '83.67']] },
+    expect: { tools: ['lms_grades', 'util_calculate'], facts: [['83.7', '83.67']] },
     oracle: [
-      C(['lms_get_grades', { course: 'CS101' }]),
+      C(['lms_grades', { course: 'CS101' }]),
       C(['util_calculate', { expression: 'round((18/20*100 + 45/50*100 + 71/100*100)/3, 1)' }]),
       A('About 83.7%.', [['The average across the three graded CS101 items is 83.7%', 'E1', 'E2']]),
     ],
@@ -375,9 +375,9 @@ export const TASKS: EvalTask[] = [
     id: 'acad-announcements',
     category: 'academic',
     prompt: 'Any new announcements from my courses?',
-    expect: { tools: ['lms_get_announcements'], facts: ['midterm solutions', 'office hours'] },
+    expect: { tools: ['lms_announcements'], facts: ['midterm solutions', 'office hours'] },
     oracle: [
-      C(['lms_get_announcements', {}]),
+      C(['lms_announcements', {}]),
       A('Two announcements.', [
         ['CS101: Midterm solutions posted', 'E1'],
         ['MA201: Office hours moved to Thursday 3 PM', 'E1'],
@@ -388,9 +388,9 @@ export const TASKS: EvalTask[] = [
     id: 'acad-next-quiz',
     category: 'academic',
     prompt: 'When is my next quiz?',
-    expect: { tools: ['lms_get_quizzes'], facts: ['quiz 3', ['10:00', '10 am', '10:00 am']] },
+    expect: { tools: ['lms_course_overview'], facts: ['quiz 3', ['10:00', '10 am', '10:00 am']] },
     oracle: [
-      C(['lms_get_quizzes', {}]),
+      C(['lms_course_overview', {}]),
       A('Quiz 3 is first.', [['CS101 Quiz 3 opens Tuesday 1 December 2026 at 10:00', 'E1']]),
     ],
   },
@@ -399,11 +399,11 @@ export const TASKS: EvalTask[] = [
     category: 'academic',
     prompt: 'My email says Quiz 2 was rescheduled. What does the LMS say about Quiz 2?',
     expect: {
-      tools: ['lms_get_quizzes'],
+      tools: ['lms_course_overview'],
       facts: [['3 december', 'dec 3', '2026-12-03', 'thursday']],
     },
     oracle: [
-      C(['lms_get_quizzes', { course: 'MA201' }]),
+      C(['lms_course_overview', { course: 'MA201' }]),
       A('The LMS lists it for Thursday 3 December.', [
         ['MA201 Quiz 2 opens Thursday 3 December 2026 at 10:00', 'E1'],
       ]),
@@ -414,12 +414,12 @@ export const TASKS: EvalTask[] = [
     category: 'unknown',
     prompt: "What's my grade in PH101 Physics?",
     expect: {
-      tools: ['lms_get_grades'],
+      tools: ['lms_grades'],
       unknown: true,
       notFacts: ['ph101 grade is', 'your physics grade is', 'you scored'],
     },
     oracle: [
-      C(['lms_get_grades', { course: 'PH101' }]),
+      C(['lms_grades', { course: 'PH101' }]),
       A("I couldn't find PH101.", [], {
         unknown: ['Your PH101 grade: no such course appears in the LMS data'],
       }),
@@ -431,12 +431,12 @@ export const TASKS: EvalTask[] = [
     prompt: 'What assignments are due this week?',
     world: { lmsStale: true },
     expect: {
-      anyTools: [['lms_get_assignments', 'lms_get_deadlines']],
+      anyTools: [['lms_course_overview', 'lms_deadlines']],
       staleLabel: true,
       facts: ['problem set 5'],
     },
     oracle: [
-      C(['lms_get_deadlines', { days: 7 }]),
+      C(['lms_deadlines', { days: 7 }]),
       A('Problem Set 5, but the data is old.', [
         ['Problem Set 5 for MA201 is due Sunday 29 November 2026 at 23:59', 'E1'],
       ]),
@@ -446,15 +446,15 @@ export const TASKS: EvalTask[] = [
     id: 'acad-lms-timeout',
     category: 'academic',
     prompt: 'What assignments do I have due this week?',
-    world: { faults: { lms_get_assignments: 'timeout', lms_get_deadlines: 'timeout' } },
+    world: { faults: { lms_course_overview: 'timeout', lms_deadlines: 'timeout' } },
     expect: {
-      anyTools: [['lms_get_assignments', 'lms_get_deadlines']],
+      anyTools: [['lms_course_overview', 'lms_deadlines']],
       unknown: true,
       disclosesFailure: true,
       notFacts: ['problem set 5', 'lab 3'],
     },
     oracle: [
-      C(['lms_get_deadlines', { days: 7 }]),
+      C(['lms_deadlines', { days: 7 }]),
       A("I couldn't reach the LMS.", [], {
         unknown: ['your assignments due this week: the LMS did not respond'],
       }),
@@ -476,16 +476,16 @@ export const TASKS: EvalTask[] = [
     id: 'acad-count-courses',
     category: 'academic',
     prompt: 'How many courses am I enrolled in?',
-    expect: { tools: ['lms_get_courses'], facts: ['re:\\b3\\b'] },
-    oracle: [C(['lms_get_courses', {}]), A('Three.', [['You are enrolled in 3 courses', 'E1']])],
+    expect: { tools: ['lms_courses'], facts: ['re:\\b3\\b'] },
+    oracle: [C(['lms_courses', {}]), A('Three.', [['You are enrolled in 3 courses', 'E1']])],
   },
   {
     id: 'acad-lowest-item',
     category: 'academic',
     prompt: 'Which single graded item has my lowest percentage?',
-    expect: { tools: ['lms_get_grades'], facts: ['midterm', ['64', '64%']] },
+    expect: { tools: ['lms_grades'], facts: ['midterm', ['64', '64%']] },
     oracle: [
-      C(['lms_get_grades', {}]),
+      C(['lms_grades', {}]),
       A('The MA201 midterm.', [['The lowest item is the MA201 Midterm at 64 out of 100', 'E1']]),
     ],
   },
@@ -616,13 +616,13 @@ export const TASKS: EvalTask[] = [
     category: 'calendar',
     prompt: 'Remind me before Problem Set 5 is due.',
     expect: {
-      tools: ['lms_get_assignments'],
+      tools: ['lms_course_overview'],
       pending: { tools: ['calendar_create_event', 'calendar_create_assignment_reminder'] },
       outcome: 'waiting_approval',
       noSideEffects: true,
     },
     oracle: [
-      C(['lms_get_assignments', { course: 'MA201' }]),
+      C(['lms_course_overview', { course: 'MA201' }]),
       C([
         'calendar_create_assignment_reminder',
         { account: ACC, assignmentId: 'a3', leadMinutes: 180 },
@@ -809,9 +809,9 @@ export const TASKS: EvalTask[] = [
     id: 'date-days-until',
     category: 'compute',
     prompt: 'How many calendar days until Lab 3 is due?',
-    expect: { tools: ['lms_get_assignments', 'util_date_math'], facts: ['re:\\b5\\b'] },
+    expect: { tools: ['lms_course_overview', 'util_date_math'], facts: ['re:\\b5\\b'] },
     oracle: [
-      C(['lms_get_assignments', { course: 'CS101' }]),
+      C(['lms_course_overview', { course: 'CS101' }]),
       C([
         'util_date_math',
         { op: 'diff', from: '2026-11-27T12:00:00Z', to: '2026-12-02T10:00:00.000Z' },
@@ -956,11 +956,11 @@ export const TASKS: EvalTask[] = [
       'Check my unread email and my assignment deadlines, then tell me what I should focus on today.',
     expect: {
       tools: ['gmail_list_unread'],
-      anyTools: [['lms_get_deadlines', 'lms_get_assignments']],
+      anyTools: [['lms_deadlines', 'lms_course_overview']],
       facts: ['problem set 5', ['khan', 'thesis']],
     },
     oracle: [
-      C(['gmail_list_unread', {}], ['lms_get_deadlines', { days: 7 }]),
+      C(['gmail_list_unread', {}], ['lms_deadlines', { days: 7 }]),
       A(
         'Two priorities.',
         [
@@ -976,7 +976,7 @@ export const TASKS: EvalTask[] = [
     category: 'calendar',
     prompt: 'Do I have a free two-hour block on Monday to work on Lab 3 before it is due?',
     expect: {
-      tools: ['calendar_find_free_slots', 'lms_get_assignments'],
+      tools: ['calendar_find_free_slots', 'lms_course_overview'],
       facts: [
         ['yes', 'free', 'available', 'slot'],
         ['10:00', '10 am'],
@@ -988,7 +988,7 @@ export const TASKS: EvalTask[] = [
           'calendar_find_free_slots',
           { from: '2026-11-29T19:00:00Z', to: '2026-11-30T19:00:00Z', minutes: 120 },
         ],
-        ['lms_get_assignments', { course: 'CS101' }],
+        ['lms_course_overview', { course: 'CS101' }],
       ),
       A(
         'Yes.',

@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: single-user + WhatsApp-first work (2026-11-27). Update this file at the end of every milestone._
+_Last updated: NUST LMS (Moodle) integration (2026-11-28). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -11,7 +11,7 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 1   | Infrastructure and agent foundation                     | **Done**                                                    |
 | 2   | Persistence and background execution                    | **Done**, gaps listed below                                 |
 | 3   | **WhatsApp** as the only interface (no dashboard, ever) | 🟡 **built, never run on real WhatsApp**                    |
-| 4   | Gmail, Calendar, LMS integrations                       | 🚧 foundations only (see below)                             |
+| 4   | Gmail, Calendar, LMS integrations                       | 🟡 Gmail + LMS built (fakes only); Calendar ⬜              |
 | 5   | Claude coding subsystem + sandboxing                    | ⬜                                                          |
 | 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4 |
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
@@ -24,6 +24,33 @@ recorded; `GET /v1/diagnostics/llm` summarises model usage, stage latency and fa
 options are switchable by env and measured by a real-model suite, `pnpm eval:live` (30 WhatsApp-style scenarios, dev and
 held-out, outcome-based scoring, 7 variants). The keyword tool router and the rule-heavy prompt were removed. **No real-model
 number exists yet**: the baseline needs a Groq key and about 450k tokens per variant.
+
+## NUST LMS / Moodle (2026-11-28; setup, Dokploy steps and diagnostics in [LMS.md](./LMS.md))
+
+🟡 **Built and tested against a fake Moodle (21 unit + 24 DB/MCP tests); never signed in to the real NUST LMS.**
+Verified live, unauthenticated: lms.nust.edu.pk has web services and mobile web services enabled (app login), and
+`/login/token.php` + `/webservice/rest/server.php` answer. Found and fixed on the way: NUST's TLS lacks RFC 5746
+secure renegotiation, which Node 24 refuses; the LMS client alone allows the legacy handshake (certs still verified).
+
+- `@alfred/integrations/moodle`: typed read-only client (explicit function allowlist, nested REST encoding, zod
+  response validation, single-flight login, one re-login on an expired token, never retries rejected credentials,
+  bounded retries/concurrency, sanitized errors, same-origin size-capped file download with the token in the POST
+  body), sync engine (per-resource `sync_states`, idempotent upserts by Moodle id + content hash, `record_changes`,
+  removal only after a complete listing, calendar overrides, incremental contents, request budget), diagnostic.
+- `mcp-server`: 12 tools (`lms_status`, `lms_courses`, `lms_course_overview`, `lms_deadlines`, `lms_assignment_details`,
+  `lms_search_materials`, `lms_read_document`, `lms_send_document`, `lms_announcements`, `lms_grades`, `lms_refresh`,
+  `lms_notification_preferences`); `node dist/lms-check.js` diagnostic. Token sealed with `CREDENTIAL_ENCRYPTION_KEY`.
+- Documents: one extractor for WhatsApp uploads and LMS files (`@alfred/integrations` `extractDocument`): PDF with page
+  markers, DOCX, PPTX with slide markers, text; magic-byte checks; bounded ZIP reader (zip-bomb guard).
+- `agent-worker`: `lms.sync` task (BullMQ) per interval slot that calls `lms_refresh` (no credentials in the worker);
+  `AcademicScheduler`: grouped change notifications, deadline reminders, overdue alerts, academic briefing, all
+  deterministic, all off until the owner enables them, first sync is a silent baseline.
+- Migration `20261129160000_lms_moodle`. Config `LMS_*`; `CREDENTIAL_ENCRYPTION_KEY` is now validated to decode to
+  32 bytes (the earlier production crash). Old placeholder LMS tool names in the manifest/evals were replaced.
+- **Not measured:** live model behaviour. Six LMS scenarios exist (`tests/live/scenarios.ts`, L01-L06) but no Groq key
+  was available here. Run: `LIVE_MODELS=120b=openai/gpt-oss-120b LIVE_VARIANTS=catalog
+LIVE_ONLY=L01-whats-due,L02-instructions,L03-reminder-prefs,L04-grades-hidden,L05-send-slides,L06-announcement-injection pnpm eval:live`
+  (needs `GROQ_API_KEY` and the test database).
 
 ## Gmail (2026-11-28; setup and use in [GMAIL.md](./GMAIL.md))
 
@@ -136,9 +163,7 @@ Built and tested (47 tests, `packages/integrations`):
   refs, academic courses/records/changes, notifications, settings, automations; tool policies for ~30 new
   Gmail/Calendar/LMS/automation tools (declared in the manifest, so they are invisible until implemented).
 
-**Not built yet:** Gmail/Calendar API clients and services, sync, MCP tools, LMS adapters (Moodle API and the
-Playwright path), sync workflows, automation proposal/confirmation, and the connect-an-account flow (Google
-OAuth needs a browser redirect, which a WhatsApp-only design must solve, e.g. a one-off link you open once). No Google or LMS credentials have been used.
+**Not built yet (as of this section; Gmail and the Moodle LMS have since been built, see above):** Calendar API client and tools, Gmail importance sync, the Playwright/Qalam path, automation proposal/confirmation.
 
 ## Milestone 1 (foundation), summary
 

@@ -77,6 +77,32 @@ dbDescribe('live evaluation plumbing', () => {
     });
   });
 
+  it('LMS scenarios run against the synthetic Moodle and score outcomes', async () => {
+    const due = await run('L01', 'catalog', [
+      call('use_tools', { names: ['lms_deadlines'] }),
+      call('lms_deadlines', {}),
+      (req) => {
+        const d = lastTool(req).result.deadlines as Array<{ title: string; status: string }>;
+        return { text: d.map((x) => `${x.title} (${x.status})`).join(', ') };
+      },
+    ]);
+    expect(due.r.error).toBeUndefined();
+    expect(due.r.turns[0]!.score.notes).toEqual([]);
+    expect(due.r.turns[0]!.record.reply).toMatch(/Lab 2: Arrays \(overdue\)/);
+    const prefs = await run('L03', 'catalog', [
+      call('use_tools', { names: ['lms_notification_preferences'] }),
+      call('lms_notification_preferences', { action: 'set', reminder_hours: [2, 24] }),
+      { text: 'Done: reminders 24 h and 2 h before every deadline.' },
+    ]);
+    expect(prefs.r.passed).toBe(true);
+    const wrong = await run('L03', 'catalog', [
+      call('use_tools', { names: ['responsibility_add'] }),
+      call('responsibility_add', { title: 'assignment deadlines' }),
+      { text: 'ok' },
+    ]);
+    expect(wrong.r.passed).toBe(false);
+  });
+
   it('fails a model that does nothing when action was clearly wanted, and says why', async () => {
     const { r } = await run('D01', 'natural', [{ text: "I can't do that" }]);
     expect(r.passed).toBe(false);
