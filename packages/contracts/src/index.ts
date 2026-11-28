@@ -41,6 +41,12 @@ export const ToolPolicy = z.object({
    * from this call: `args.<name>` or `result.<name>`.
    */
   verify: z.object({ tool: z.string(), argsFrom: z.record(z.string(), z.string()) }).optional(),
+  /**
+   * The model may call this tool with `response_mode: "direct"`. If that is the only call in its response and it
+   * succeeds, the tool's `answer` string IS the reply: no further model call. Only for deterministic tools whose
+   * output is our own (never untrusted content).
+   */
+  directAnswer: z.boolean().optional(),
   timeoutMs: z.number().int().positive(),
   retry: z.object({ maxAttempts: z.number().int().min(1), backoffMs: z.number().int().min(0) }),
   idempotency: z.enum(['naturally_idempotent', 'key_required', 'not_idempotent']),

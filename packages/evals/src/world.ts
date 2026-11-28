@@ -390,11 +390,14 @@ function tools(): ToolDef[] {
     },
     {
       name: 'util_calculate',
-      input: obj({ expression: str }, ['expression']),
-      output: obj({ expression: str, value: { type: 'number' } }),
+      input: obj({ expression: str, response_mode: { enum: ['direct', 'continue'] } }, [
+        'expression',
+      ]),
+      output: obj({ expression: str, value: { type: 'number' }, answer: str }),
       run: (a) => {
         try {
-          return { expression: a.expression, value: calculate(a.expression) };
+          const value = calculate(a.expression);
+          return { expression: a.expression, value, answer: `${a.expression} = ${value}` };
         } catch (e) {
           throw new SimError(e instanceof CalcError ? e.message : 'bad expression');
         }

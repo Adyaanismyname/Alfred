@@ -165,7 +165,10 @@ export const integrationDefs: ToolDef[] = [
 export const utilityDefs: ToolDef[] = [
   read(
     'util_calculate',
-    'Exact arithmetic (+ - * / % ^, parentheses, sqrt, round, min, max, abs). Use it for every calculation.',
+    'Exact arithmetic (+ - * / % ^, parentheses, sqrt, round, min, max, abs). Use it for every calculation. ' +
+      'response_mode "direct": the owner just asked for this calculation and the result is the whole reply; it is sent to them as is and you get no further turn. ' +
+      '"continue" (default): you need the result to reason further, compare, combine it with other data or phrase a reply.',
+    { directAnswer: true },
   ),
   read(
     'util_date_math',

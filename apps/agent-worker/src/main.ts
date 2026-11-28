@@ -11,7 +11,7 @@ import {
   parseEnv,
 } from '@alfred/config';
 import { AgentLimits } from '@alfred/contracts';
-import { createPrisma } from '@alfred/database';
+import { createPrisma, listen, NOTIFY_OUTBOX } from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
 import { Scheduler } from '@alfred/scheduler';
 import { RetryingProvider } from '@alfred/llm-provider';
@@ -167,6 +167,12 @@ async function main() {
   const dispatcher = new OutboxDispatcher(prisma, queue, { log });
   const reaper = new Reaper(prisma, taskService, handlers, { log });
   dispatcher.start();
+  const wakeups = listen(
+    env.DATABASE_URL,
+    [NOTIFY_OUTBOX],
+    () => void dispatcher.wake(),
+    (e) => log.warn({ err: String(e) }, 'outbox LISTEN failed; polling only'),
+  );
   reaper.start();
   // Time-driven work runs here, in the always-on worker: scheduled briefings and responsibility follow-ups.
   const runService = new RunService(prisma, taskService);
@@ -202,6 +208,7 @@ async function main() {
     stopping = true;
     log.info({ sig }, 'draining');
     dispatcher.stop();
+    await wakeups.close();
     reaper.stop();
     scheduler.stop();
     clearInterval(sweep);

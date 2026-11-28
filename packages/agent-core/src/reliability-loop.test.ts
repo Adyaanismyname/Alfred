@@ -30,7 +30,13 @@ const TOOLS: GatewayTool[] = [
     name: 'gmail_list_unread',
     inputSchema: obj({ limit: { type: 'integer', minimum: 1, maximum: 50 } }),
   },
-  { name: 'util_calculate', inputSchema: obj({ expression: { type: 'string' } }, ['expression']) },
+  {
+    name: 'util_calculate',
+    inputSchema: obj(
+      { expression: { type: 'string' }, response_mode: { enum: ['direct', 'continue'] } },
+      ['expression'],
+    ),
+  },
   {
     name: 'demo_send_note',
     inputSchema: obj({ recipient: { type: 'string' }, text: { type: 'string' } }, [
@@ -391,6 +397,46 @@ describe('arithmetic is delegated to code', () => {
     if (out.status !== 'completed') throw new Error();
     expect(out.repairs).toBe(1); // the unsupported first guess was bounced
     expect(out.text).toContain('85.5 [E1]');
+  });
+
+  const calc = () =>
+    new World({
+      util_calculate: (a) => ({ expression: a.expression, value: 391, answer: '17*23 = 391' }),
+    });
+
+  it('response_mode "direct" makes the tool answer the reply, with no further model call', async () => {
+    const { run, llm } = setup(
+      [call('util_calculate', { expression: '17*23', response_mode: 'direct' }, 't1')],
+      calc(),
+    );
+    const out = await run("what's 17 times 23?");
+    expect(out).toMatchObject({ status: 'completed', text: '17*23 = 391', verified: true });
+    expect(llm.requests).toHaveLength(1);
+  });
+
+  it('"continue", or "direct" next to another call, goes back to the model', async () => {
+    for (const toolCalls of [
+      [
+        {
+          id: 't1',
+          name: 'util_calculate',
+          arguments: { expression: '17*23', response_mode: 'continue' },
+        },
+      ],
+      [
+        {
+          id: 't1',
+          name: 'util_calculate',
+          arguments: { expression: '17*23', response_mode: 'direct' },
+        },
+        { id: 't2', name: 'lms_get_grades', arguments: {} },
+      ],
+    ]) {
+      const { run, llm } = setup([{ toolCalls }, { text: 'It is 391.' }], calc());
+      const out = await run("what's 17 times 23, and how are my grades?");
+      expect(out.status).toBe('completed');
+      expect(llm.requests).toHaveLength(2);
+    }
   });
 });
 

@@ -57,7 +57,8 @@ export class TaskRunner {
 
   /** Process one task id. Safe to call any number of times for the same id (duplicate jobs are no-ops). */
   async process(taskId: string): Promise<'ran' | 'skipped'> {
-    const claimed = await this.prisma.task.updateMany({
+    // Claim and read in one round trip.
+    const [task] = await this.prisma.task.updateManyAndReturn({
       where: { id: taskId, status: 'QUEUED', availableAt: { lte: new Date() } },
       data: {
         status: 'RUNNING',
@@ -67,16 +68,17 @@ export class TaskRunner {
         startedAt: new Date(),
       },
     });
-    if (claimed.count !== 1) return 'skipped'; // cancelled, already running elsewhere, or not yet due
+    if (!task) return 'skipped'; // cancelled, already running elsewhere, or not yet due
 
-    const task = await this.prisma.task.findUniqueOrThrow({ where: { id: taskId } });
-    await this.prisma.taskAttempt.create({
-      data: { taskId, number: task.attemptCount, workerId: this.o.workerId },
-    });
-    await this.tasks.event(this.prisma, taskId, 'status.running', {
-      attempt: task.attemptCount,
-      worker: this.o.workerId,
-    });
+    await Promise.all([
+      this.prisma.taskAttempt.create({
+        data: { taskId, number: task.attemptCount, workerId: this.o.workerId },
+      }),
+      this.tasks.event(this.prisma, taskId, 'status.running', {
+        attempt: task.attemptCount,
+        worker: this.o.workerId,
+      }),
+    ]);
 
     const handler = this.handlers[task.type];
     const abort = new AbortController();

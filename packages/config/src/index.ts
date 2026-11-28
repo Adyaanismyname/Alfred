@@ -149,7 +149,7 @@ export const whatsappEnv = z.object({
   /** Temporarily log the ids of ignored senders so you can find your own LID. */
   WHATSAPP_DISCOVERY: z.enum(['true', 'false']).default('false'),
   WHATSAPP_WEBHOOK_PORT: num(3300),
-  WHATSAPP_QUIET_MS: num(4000),
+  WHATSAPP_QUIET_MS: num(2000),
   WHATSAPP_MAX_MESSAGE_AGE_MINUTES: num(30),
   WHATSAPP_VOICE_REPLIES: z.enum(['off', 'when_voice', 'always']).default('off'),
   /** Let a transcribed voice note approve an action. Off: speech-recognition mistakes must not authorise things. */
