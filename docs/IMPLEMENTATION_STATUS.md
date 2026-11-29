@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: inference failover (2026-11-29). Update this file at the end of every milestone._
+_Last updated: capacity-aware routing (2026-11-29). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -16,6 +16,28 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4 |
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
+
+## Capacity-aware routing between Groq and Cloudflare (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
+
+🟡 **Tested with fakes, real Redis and Postgres, and a simulated benchmark. Not run against the real providers.**
+
+- Each call is routed by estimated cost against atomic per-minute and per-day budgets in Redis (Groq) and the neuron
+  budget (Cloudflare); Groq is preferred while waiting for it beats switching.
+- Empty and unreadable replies are failed inferences. Background calls leave a reserve and wait for Groq (1 min).
+- Routing reasons and estimates are logged and in `GET /v1/diagnostics/llm`. `LLM_PROVIDER_TOOLS` is ignored.
+- Live three-way benchmark: `LIVE_ROUTING=... pnpm eval:live` (needs keys).
+
+## Answer checker moved out of the reply path (2026-11-29)
+
+🟡 **Tested with scripted models, real Postgres and the real MCP tools. Not run with a real model.** Details in
+[RELIABILITY.md](./RELIABILITY.md).
+
+- Replies go out as the model wrote them: no `submit_answer`, no repair rounds, no withheld answers, no honesty
+  reminder round, no keyword-based model escalation (`AGENT_ANSWER_MODE` is gone and ignored if still set).
+- External actions get a confirmation line from the execution record; a run that fails after acting says what ran.
+- Old checks: shadow mode only (`AGENT_SHADOW_CHECKS`, off).
+- Accepted risk: an invented figure or an invented "done" is no longer stopped.
+- The sections below that describe blocking checks are history.
 
 ## Made-up replies (2026-11-29)
 

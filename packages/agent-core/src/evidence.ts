@@ -22,7 +22,7 @@ export type Verification = {
 };
 
 export interface Evidence {
-  /** `E1`, `E2`, ...: what the model cites and what the reader sees in the "Sources" list. */
+  /** `E1`, `E2`, ...: one per executed call. */
   id: string;
   tool: string;
   toolCallId: string;
@@ -39,9 +39,14 @@ export interface Evidence {
   verification: Verification;
   /** Source says its own data may be out of date (e.g. LMS sync older than the freshness window). */
   stale: boolean;
-  /** Serialised result, used only to check figures; capped. */
+  /** Serialised result and arguments, used only by the shadow checks; capped. */
   text: string;
   domain: Domain | null;
+  /** What was asked for and what came back, for the confirmation of an action. */
+  args?: unknown;
+  result?: unknown;
+  /** The call completed but its data says the operation itself failed (`ok: false`, e.g. a command exit code). */
+  reportedFailure: boolean;
 }
 
 const TEXT_CAP = 30_000;
@@ -90,9 +95,8 @@ export class EvidenceLedger {
   }
 
   add(
-    e: Omit<Evidence, 'id' | 'text' | 'domain' | 'write'> & {
+    e: Omit<Evidence, 'id' | 'text' | 'domain' | 'write' | 'result' | 'reportedFailure'> & {
       data: unknown;
-      args?: unknown;
       write?: boolean;
       id?: string;
     },
@@ -108,16 +112,19 @@ export class EvidenceLedger {
     } catch {
       /* unserialisable data supports nothing */
     }
-    const { data, id, args: _args, write, ...rest } = e;
+    const { data, id, write, ...rest } = e;
     const num = id ? Number(id.slice(1)) : NaN;
     if (Number.isFinite(num)) this.counter = Math.max(this.counter, num);
+    // A command that ran and exited with an error reports it as data (`ok: false`): it proves nothing.
+    const reportedFailure = (data as { ok?: unknown } | null)?.ok === false;
     const ev: Evidence = {
       ...rest,
       write: write ?? e.sideEffect,
       id: id ?? this.nextId(),
       text,
-      // A command that ran and exited with an error reports it as data (`ok: false`): it proves nothing.
-      domain: (data as { ok?: unknown } | null)?.ok === false ? null : domainOfTool(e.tool),
+      domain: reportedFailure ? null : domainOfTool(e.tool),
+      result: data,
+      reportedFailure,
     };
     this.items.push(ev);
     if (ev.ok) arrayLengths(data, this.lengths);

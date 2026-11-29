@@ -413,11 +413,13 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       threadId: z.string(),
       sentAt: z.string(),
       sentAtLocal: z.string(),
+      to: z.array(z.string()),
+      subject: z.string(),
     }),
     handler: async ({ account: label, draftId, contentHash }) => {
       const a = await accountFor(d, label, 'gmail_compose');
       const api = d.gmail(a.id);
-      await approvedDraft(api, draftId, contentHash);
+      const { to, subject } = await approvedDraft(api, draftId, contentHash);
       let sent: Awaited<ReturnType<GmailApi['sendDraft']>>;
       try {
         sent = await api.sendDraft(draftId);
@@ -437,6 +439,8 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
         threadId: sent.threadId,
         sentAt: now.toISOString(),
         sentAtLocal: formatLocal(now, tz),
+        to,
+        subject,
       };
     },
   });

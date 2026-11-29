@@ -62,7 +62,28 @@ export interface LlmUsage {
 /** A provider that was passed over for this call, and why. */
 export interface ProviderSwitch {
   from: string;
-  reason: 'cooldown' | 'quota' | LlmErrorKind;
+  reason: 'cooldown' | 'capacity' | 'too_large' | 'quota' | LlmErrorKind;
+}
+
+/** Why the router sent a call where it did. Numbers only: no conversation text. */
+export interface Routing {
+  /** `preferred`, `waited` (for the preferred provider) or `switched:<what stopped the preferred one>`. */
+  why: string;
+  priority: 'interactive' | 'background';
+  /** The answering route's estimate before sending, to compare with the reported usage. */
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedNeurons?: number;
+  /** Every route as it looked when the call was routed. */
+  considered: Array<{
+    route: string;
+    /** Why it did not answer; absent for the one that did and for those never reached. */
+    skipped?: string;
+    /** Absent = it could never take this request. */
+    waitMs?: number;
+    allowedWaitMs?: number;
+    expectedLatencyMs: number;
+  }>;
 }
 
 export interface LlmResponse {
@@ -74,6 +95,7 @@ export interface LlmResponse {
   /** Which provider answered, when a router chose. */
   provider?: string;
   switches?: ProviderSwitch[];
+  routing?: Routing;
   /** Cloudflare neurons this call was charged against the daily allowance (estimate). */
   neurons?: number;
   latencyMs: number;
@@ -90,8 +112,10 @@ export interface LlmCallOptions {
   signal?: AbortSignal;
   /** When set, the provider streams and reports text deltas (tool calls are accumulated). */
   onTextDelta?: (delta: string) => void;
-  /** Who is waiting: the owner (interactive) or nobody (background). Only affects when a call starts (gate.ts). */
+  /** Who is waiting: the owner (interactive) or nobody (background). Only affects where and when a call starts. */
   priority?: 'interactive' | 'background';
+  /** The longest this call may wait for rate-limit capacity before being refused (set by the router). */
+  maxWaitMs?: number;
 }
 
 export interface LlmProvider {

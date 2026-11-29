@@ -155,7 +155,7 @@ export const approvalEnv = z.object({
 
 /** How the chat agent is assembled. The defaults are what the live evaluation (`pnpm eval:live`) supports. */
 export const agentArchEnv = z.object({
-  AGENT_ANSWER_MODE: z.enum(['structured', 'natural']).default('structured'),
+  AGENT_SHADOW_CHECKS: bool.default(false),
   AGENT_TOOL_MODE: z.enum(['all', 'catalog']).default('all'),
   /** Catalog mode: tokens of tool definitions kept between messages of a conversation (0 = keep none). */
   AGENT_TOOL_CACHE_TOKENS: z.coerce.number().int().min(0).default(1500),
@@ -197,10 +197,31 @@ export const llmRoutingEnv = z.object({
   LLM_PROVIDER_PRIMARY: z.string().min(1).default('groq'),
   /** Comma separated, tried in order when the providers before them cannot take a call. */
   LLM_PROVIDER_FALLBACKS: z.string().default(''),
-  /** Tried first for calls that offer tools. Unset = the primary. */
+  /** No longer used (routing is by capacity); read only to say so at startup. */
   LLM_PROVIDER_TOOLS: z.string().min(1).optional(),
   /** Refuse any configuration that would spend past a provider's free allowance. */
   LLM_FREE_ONLY: bool.default(true),
+  /** The longest a chat call waits for rate-limit capacity. */
+  LLM_ROUTING_MAX_WAIT_MS: num(20_000),
+  /** The longest a background call waits for an earlier provider before using a later one. */
+  LLM_ROUTING_BACKGROUND_MAX_WAIT_MS: num(60_000),
+  /** Extra delay worth accepting to stay on an earlier provider instead of switching. */
+  LLM_ROUTING_PREFER_PRIMARY_MS: num(2000),
+  /** Reply size assumed until real calls have been measured. */
+  LLM_ROUTING_EXPECTED_OUTPUT_TOKENS: num(400),
+  /**
+   * Groq's limits per model: free-plan values for gpt-oss-120b (console.groq.com/docs/rate-limits, read
+   * 2026-11-29). The per-minute tokens and daily requests are replaced by what Groq's response headers report.
+   */
+  GROQ_LIMIT_RPM: num(30),
+  GROQ_LIMIT_RPD: num(1000),
+  GROQ_LIMIT_TPM: num(8000),
+  GROQ_LIMIT_TPD: num(200_000),
+  /** Requests estimated above this many tokens go to a later provider. Unset = whatever fits a minute. */
+  GROQ_MAX_REQUEST_TOKENS: z.coerce.number().int().positive().optional(),
+  /** Call latency assumed until real calls have been measured. */
+  GROQ_EXPECTED_LATENCY_MS: num(1000),
+  CLOUDFLARE_EXPECTED_LATENCY_MS: num(4000),
 });
 
 export const cloudflareEnv = z.object({

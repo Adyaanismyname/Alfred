@@ -71,9 +71,9 @@ approval prompt, signed grants and server-side verification. With Groq configure
 
 ## Reliability
 
-Alfred does not rely on the model being honest. Answers about your data must cite tool evidence, figures and
-names are checked against it, actions are verified before success is reported, failures are always disclosed,
-and the 20B model escalates to the 120B on complexity or failure. A 60-task evaluation suite measures it.
+The model reads tool results and writes the reply; its wording is not checked or rewritten. Code enforces what can be
+done (permissions, approvals, schemas, no repeated side effects), verifies external actions and writes their
+confirmations from the execution record. A 60-task evaluation suite and a live evaluation measure behaviour.
 See [docs/RELIABILITY.md](docs/RELIABILITY.md); run it with `pnpm eval`.
 
 ## Deploy

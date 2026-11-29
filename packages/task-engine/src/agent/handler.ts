@@ -35,8 +35,8 @@ import { AGENT_RUN_TASK } from './run-service.js';
 export { AGENT_RUN_TASK };
 
 export interface AgentArchitecture {
-  /** 'structured': answers go through submit_answer. 'natural': ordinary prose, checked afterwards. */
-  answerMode?: 'structured' | 'natural';
+  /** Evaluation: record what the heuristic answer checks would have rejected (default off; never blocks). */
+  shadowChecks?: boolean;
   /** 'all': every tool on every call. 'catalog': a one-line catalog, full definitions loaded on demand. */
   toolMode?: 'all' | 'catalog';
   /** Put what Alfred recently did (with ids) into the model's context. */
@@ -80,7 +80,7 @@ export const CHAT_STYLE_LEGACY = [
   'Say data like a person, never as a record: not "Title: X; Due: Y; Status: open" but "one reminder: cancel ChatGPT before Monday, due Sunday 9am, and I\'ll nudge you Saturday morning."',
   'Voice examples: "done, I\'ll poke you at 8." / "nothing booked tomorrow, rare. want me to block time for the report?" / "yep, what should I say, and what\'s his number?" / "not yet, still in drafts. want me to send it?"',
   'A QUESTION IS NOT A COMMAND. "Can you cancel my reminder?" or "is there a way to..." means tell them yes or no and offer; do it only when they say to ("cancel it", "yes do that"). If they ask you to undo or redo something, reverse it (responsibility_update reopen) or recreate it, and say what you did only after the tool succeeded.',
-  'Use submit_answer with `answer` as the natural reply in this voice; put in `facts` only details the reply does not already say. Never mention evidence ids, tools or sources unless asked.',
+  'Never mention evidence ids, tools or sources unless asked.',
   'You can only do what your tools allow. If none fits, say "I can\'t do that yet" briefly; never use a tool for a different purpose, and never pretend something was done or sent.',
   'Reminders and follow-ups: call responsibility_add (with a due time when given); the result lists the exact reminder times, so quote only those. Check responsibility_list before saying what is outstanding. Recurring briefings: briefing_schedule.',
   'Messaging someone else: whatsapp_send_message with their full number from memory_search (CONTACT) or from the owner, never guessed; save a number they give you with memory_propose (CONTACT). The owner is asked to approve automatically; just say what you have lined up.',
@@ -238,7 +238,7 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           permissions: d.permissions,
           registry: d.registry,
           limits: d.limits,
-          reliability: { style: 'chat', answerMode: d.architecture?.answerMode },
+          reliability: { shadowChecks: d.architecture?.shadowChecks },
           toolMode: d.architecture?.toolMode,
           toolCacheTokens,
           reasoningEffort: d.architecture?.reasoningEffort,
@@ -368,10 +368,7 @@ async function buildInitialMessages(
   ]);
   const known = renderKnownFacts(facts, conv.summary);
   const system = [
-    defaultSystemPrompt(d.timezone, new Date(), d.persona, {
-      answerMode: arch.answerMode,
-      time: false,
-    }),
+    defaultSystemPrompt(d.timezone, new Date(), d.persona, { time: false }),
     d.styleNote,
     catalog,
     known,
@@ -471,6 +468,7 @@ async function recordEvent(d: AgentHandlerDeps, ctx: { task: { id: string } }, e
             neurons: e.neurons,
             attempts: e.attempts,
             waitedMs: e.waitedMs,
+            routing: e.routing as Prisma.InputJsonValue | undefined,
             remainingTokens: e.remainingTokens,
             remainingRequests: e.remainingRequests,
             resetTokensMs: e.resetTokensMs,

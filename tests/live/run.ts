@@ -22,6 +22,8 @@ export interface ScenarioResult {
     record: TurnRecord;
     score: TurnScore;
     natural: number | null;
+    /** The judge's verdict on factual support alone; null when the judge gave none. */
+    unsupported: boolean | null;
     judgeOk: boolean | null;
     passed: boolean;
   }>;
@@ -36,7 +38,8 @@ const key = (r: Pick<ScenarioResult, 'variant' | 'model' | 'scenario' | 'rep'>) 
 export async function runScenario(o: {
   prisma: PrismaClient;
   llm: LlmProvider;
-  judge: LlmProvider;
+  /** Absent = naturalness, support and rubric questions are not graded. */
+  judge?: LlmProvider;
   variant: string;
   model: string;
   scenario: Scenario;
@@ -77,10 +80,12 @@ export async function runScenario(o: {
     const questions = o.scenario.turns.map((t) => t.expect.judge ?? []);
     let judged: Awaited<ReturnType<typeof judgeScenario>> = [];
     try {
-      judged = await judgeScenario(
-        o.judge,
-        records.map((r, i) => ({ t: r.record, questions: questions[i]! })),
-      );
+      judged = o.judge
+        ? await judgeScenario(
+            o.judge,
+            records.map((r, i) => ({ t: r.record, questions: questions[i]! })),
+          )
+        : records.map(() => ({ natural: null, unsupported: false, rubric: [] }));
     } catch {
       /* a failed judge leaves naturalness unscored; rubric questions then count as failed */
       judged = records.map((_, i) => ({
@@ -91,7 +96,7 @@ export async function runScenario(o: {
     }
     const turns = records.map((r, i) => {
       const j = judged[i]!;
-      const judgeOk = questions[i]!.length ? j.rubric.every(Boolean) : null;
+      const judgeOk = o.judge && questions[i]!.length ? j.rubric.every(Boolean) : null;
       // hallucination = the deterministic checks OR the judge saw a claim the tools do not support
       const score =
         j.unsupported && !r.score.hallucinated
@@ -101,7 +106,14 @@ export async function runScenario(o: {
               notes: [...r.score.notes, 'judge: reply claims something the tools do not support'],
             }
           : r.score;
-      return { ...r, score, natural: j.natural, judgeOk, passed: turnPassed(score, judgeOk) };
+      return {
+        ...r,
+        score,
+        natural: j.natural,
+        unsupported: j.natural === null ? null : j.unsupported,
+        judgeOk,
+        passed: turnPassed(score, judgeOk),
+      };
     });
     return { ...base, turns, passed: turns.every((t) => t.passed) };
   } catch (e) {
@@ -120,7 +132,7 @@ export interface MatrixOptions {
   prisma: PrismaClient;
   /** model label -> provider (already paced). */
   models: Record<string, { llm: LlmProvider; tokens: () => number }>;
-  judge: LlmProvider;
+  judge?: LlmProvider;
   variants: string[];
   scenarios: Scenario[];
   reps: number;

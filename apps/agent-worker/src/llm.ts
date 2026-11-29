@@ -9,6 +9,7 @@ import {
   NeuronBudgetProvider,
   RateLimitGate,
   RetryingProvider,
+  type GateOptions,
   type LlmProvider,
   type ModelProfile,
   type RateStateStore,
@@ -30,6 +31,8 @@ export interface LlmDeps {
   /** Test seams. */
   groqClient?: GroqLike;
   fetch?: typeof fetch;
+  now?: () => number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 /** Cloudflare's free allowance per account per day. LLM_FREE_ONLY refuses a budget above it. */
@@ -43,13 +46,18 @@ function perModel(
   model: (p: ModelProfile) => string,
   env: LlmEnv,
   d: LlmDeps,
+  capacity: GateOptions,
 ) {
   const gates = new Map<string, { gate: RateLimitGate; llm: LlmProvider }>();
   for (const m of new Set(PROFILES.map(model))) {
     const gate = new RateLimitGate(d.rateStore(`${provider}:${m}`), {
+      ...capacity,
       reserve: env.LLM_BACKGROUND_RESERVE,
+      expectedOutputTokens: env.LLM_ROUTING_EXPECTED_OUTPUT_TOKENS,
+      now: d.now,
+      sleep: d.sleep,
       onWait: (i) =>
-        d.log.info({ ...i, provider, model: m }, 'LLM call waiting for the shared rate budget'),
+        d.log.info({ ...i, provider, model: m }, 'LLM call waiting for rate-limit capacity'),
     });
     gates.set(m, { gate, llm: new GatedProvider(inner, gate) });
   }
@@ -111,7 +119,17 @@ function groqRoute(env: LlmEnv, d: LlmDeps, only?: { model: string; in: number; 
     client: d.groqClient,
   });
   const model = (p: ModelProfile) => models[p as 'fast'] ?? models.reasoning;
-  return { groq, route: perModel('groq', groq, model, env, d) satisfies Route };
+  const route = perModel('groq', groq, model, env, d, {
+    limits: {
+      rpm: env.GROQ_LIMIT_RPM,
+      rpd: env.GROQ_LIMIT_RPD,
+      tpm: env.GROQ_LIMIT_TPM,
+      tpd: env.GROQ_LIMIT_TPD,
+    },
+    maxRequestTokens: env.GROQ_MAX_REQUEST_TOKENS,
+    expectedLatencyMs: env.GROQ_EXPECTED_LATENCY_MS,
+  });
+  return { groq, route: route satisfies Route };
 }
 
 function cloudflareRoute(env: LlmEnv, d: LlmDeps): Route | undefined {
@@ -150,6 +168,7 @@ function cloudflareRoute(env: LlmEnv, d: LlmDeps): Route | undefined {
     () => model,
     env,
     d,
+    { expectedLatencyMs: env.CLOUDFLARE_EXPECTED_LATENCY_MS },
   );
   const budget = new NeuronBudgetProvider(base.llm, d.usage, {
     route: `cloudflare:${model}`,
@@ -157,22 +176,31 @@ function cloudflareRoute(env: LlmEnv, d: LlmDeps): Route | undefined {
     reserve: env.LLM_BACKGROUND_RESERVE,
     neuronsPerMInput: need('CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS'),
     neuronsPerMOutput: need('CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS'),
+    now: d.now,
   });
-  return { ...base, llm: budget, hasRoom: (req, priority) => budget.hasRoom(req, priority) };
+  return {
+    ...base,
+    llm: budget,
+    hasRoom: (req, priority) => budget.hasRoom(req, priority),
+    neurons: (e) => budget.expected(e),
+  };
 }
 
 export async function buildLlm(env: LlmEnv, d: LlmDeps) {
   const order = [
     ...new Set(
-      [
-        env.LLM_PROVIDER_PRIMARY,
-        ...env.LLM_PROVIDER_FALLBACKS.split(','),
-        env.LLM_PROVIDER_TOOLS ?? '',
-      ]
+      [env.LLM_PROVIDER_PRIMARY, ...env.LLM_PROVIDER_FALLBACKS.split(',')]
         .map((s) => s.trim())
         .filter(Boolean),
     ),
   ];
+  if (env.LLM_PROVIDER_TOOLS)
+    d.log.warn(
+      'LLM_PROVIDER_TOOLS is ignored: calls are routed by capacity, preferring LLM_PROVIDER_PRIMARY',
+    );
+  // a provider that was only named there stays available as a fallback
+  const tools = env.LLM_PROVIDER_TOOLS?.trim();
+  if (tools && !order.includes(tools)) order.push(tools);
   const main = groqRoute(env, d);
   const PROVIDERS: Record<string, () => Route | undefined> = {
     groq: () => main.route,
@@ -225,13 +253,32 @@ export async function buildLlm(env: LlmEnv, d: LlmDeps) {
 
   const router = new FailoverProvider(routes, {
     stats: d.usage,
-    toolsFirst: env.LLM_PROVIDER_TOOLS?.trim(),
+    preferMs: env.LLM_ROUTING_PREFER_PRIMARY_MS,
+    maxWaitMs: env.LLM_ROUTING_MAX_WAIT_MS,
+    maxBackgroundWaitMs: env.LLM_ROUTING_BACKGROUND_MAX_WAIT_MS,
+    now: d.now,
     onSwitch: (s) => d.log.warn(s, 'inference provider passed over'),
+    onRouted: (r) =>
+      d.log.info(
+        {
+          provider: r.provider,
+          model: r.model,
+          ...r.routing,
+          inputTokens: r.usage.inputTokens,
+          cachedInputTokens: r.usage.cachedInputTokens,
+          outputTokens: r.usage.outputTokens,
+          neurons: r.neurons,
+          latencyMs: r.latencyMs,
+          waitedMs: r.waitedMs ?? 0,
+        },
+        'inference routed',
+      ),
   });
   const llm = new RetryingProvider(router, {
     maxAttempts: 4,
     baseDelayMs: 500,
     maxDelayMs: 20_000,
+    sleep: d.sleep,
     // A rate-limit wait must be visible: it looks exactly like a slow model from the outside.
     onRetry: (i) => d.log.warn(i, 'LLM call retrying'),
   });

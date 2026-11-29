@@ -1,4 +1,4 @@
-import type { RateLimitGate } from './gate.js';
+import type { Estimate, RateLimitGate } from './gate.js';
 import {
   LlmError,
   type LlmCallOptions,
@@ -9,6 +9,7 @@ import {
   type LlmToolCall,
   type ModelProfile,
   type ProviderSwitch,
+  type Routing,
 } from './index.js';
 import { utcDay, type UsageStore } from './quota.js';
 
@@ -22,28 +23,54 @@ export interface Route {
   gate(profile: ModelProfile): RateLimitGate;
   /** False = today's allowance cannot cover this call. */
   hasRoom?(req: LlmRequest, priority: 'interactive' | 'background'): Promise<boolean>;
+  /** What an estimated call would cost against that allowance. */
+  neurons?(e: Estimate): number;
 }
 
 export interface FailoverOptions {
-  /** Tried first for calls that offer tools (the agent's own steps); other calls keep the configured order. */
-  toolsFirst?: string;
-  /** A provider that would make the call wait longer than this is skipped while another can take it (default 2 s). */
+  /** Extra delay worth accepting to stay with an earlier provider instead of switching (default 2 s). */
+  preferMs?: number;
+  /** The longest an interactive call waits for capacity (default 20 s). */
   maxWaitMs?: number;
+  /** The longest a background call waits for an earlier provider's capacity (default 1 min; it holds a worker slot). */
+  maxBackgroundWaitMs?: number;
   stats?: UsageStore;
   now?: () => number;
   onSwitch?: (s: ProviderSwitch & { profile: ModelProfile }) => void;
+  onRouted?: (r: LlmResponse) => void;
 }
 
 /** Failures that say the provider itself is unwell: it is left alone for a growing while. */
 const BREAKS = new Set(['server', 'connection', 'timeout', 'auth', 'invalid_response']);
 
-const EMPTY_REPLY = 'empty_reply';
+/** A reply that is unusable as it stands. Says nothing about the provider's health: no breaker. */
+const BAD_REPLY = new Set(['empty_reply', 'malformed_reply']);
+
+function jsonObject(text: string): boolean {
+  if (!text.trim()) return true; // a call without arguments
+  try {
+    const v: unknown = JSON.parse(text);
+    return typeof v === 'object' && v !== null && !Array.isArray(v);
+  } catch {
+    return false;
+  }
+}
+
+/** Neither text nor a tool call, or a call that cannot be read. Whether a tool exists is the agent loop's business. */
+function defect(res: LlmResponse): 'empty_reply' | 'malformed_reply' | undefined {
+  if (!res.content?.trim() && !res.toolCalls.length) return 'empty_reply';
+  if (res.toolCalls.some((c) => !c.name || !jsonObject(c.arguments))) return 'malformed_reply';
+  return undefined;
+}
+
+type View = Awaited<ReturnType<RateLimitGate['peek']>> & { route: Route; room: boolean };
 
 /**
- * Sends each model call to the first provider, in preference order for that kind of call, that can take it now. It is infrastructure only:
- * the request is never changed, the conversation (with its tool calls and results) travels with every request, and
- * only the inference call is ever repeated, never a tool. When none can take it now, it waits (bounded, by the gate)
- * for the one that frees up first, and the retry layer above does the rest.
+ * Routes each model call, not each run, by capacity. Providers are preferred in their configured order. A later one is
+ * used when the earlier one's wait would make it slower than switching (by more than `preferMs`), when the request does
+ * not fit it, or when it failed. Background calls wait for the earlier provider instead, which keeps the others free
+ * for the owner. It is arithmetic only: no model is consulted and the request is never changed. The conversation (with
+ * its tool calls and results) travels with every request, and only the inference call is ever repeated, never a tool.
  */
 export class FailoverProvider implements LlmProvider {
   readonly name: string;
@@ -57,8 +84,11 @@ export class FailoverProvider implements LlmProvider {
 
   async chat(req: LlmRequest, opts: LlmCallOptions = {}): Promise<LlmResponse> {
     const priority = opts.priority ?? 'interactive';
+    const cap =
+      priority === 'interactive'
+        ? (this.o.maxWaitMs ?? 20_000)
+        : (this.o.maxBackgroundWaitMs ?? 60_000);
     const switches: ProviderSwitch[] = [];
-    const waiting: Array<{ route: Route; delay: number }> = [];
     const errors: LlmError[] = [];
     let streamed = false;
     const callOpts = opts.onTextDelta
@@ -68,55 +98,107 @@ export class FailoverProvider implements LlmProvider {
         }
       : opts;
 
-    const skip = async (route: Route, reason: ProviderSwitch['reason']) => {
-      const s = { from: this.id(route, req), reason };
+    const views = await Promise.all(this.routes.map((r) => this.view(r, req, priority)));
+    const considered: Routing['considered'] = views.map((v) => ({
+      route: this.id(v.route, req),
+      ...(Number.isFinite(v.waitMs) ? { waitMs: v.waitMs } : {}),
+      expectedLatencyMs: v.latencyMs,
+    }));
+    const usable = (v: View) => v.room && v.waitMs <= cap;
+    /** Waiting this long here still beats (or nearly beats) the best later route. */
+    const allowance = (i: number) => {
+      const later = views.slice(i + 1).filter(usable);
+      if (priority === 'background' || !later.length) return cap;
+      const best = Math.min(...later.map((v) => v.waitMs + v.latencyMs));
+      return Math.min(cap, Math.max(0, best + (this.o.preferMs ?? 2000) - views[i]!.latencyMs));
+    };
+    const routed = (res: LlmResponse, i: number, from: ProviderSwitch[]): LlmResponse => {
+      const v = views[i]!;
+      delete considered[i]!.skipped;
+      const first = considered[0]!.skipped;
+      const out: LlmResponse = {
+        ...res,
+        ...(from.length ? { switches: from } : {}),
+        routing: {
+          why: i === 0 ? (res.waitedMs ? 'waited' : 'preferred') : `switched:${first}`,
+          priority,
+          estimatedInputTokens: v.estimate.inputTokens,
+          estimatedOutputTokens: v.estimate.outputTokens,
+          ...(v.route.neurons ? { estimatedNeurons: v.route.neurons(v.estimate) } : {}),
+          considered,
+        },
+      };
+      this.o.onRouted?.(out);
+      return out;
+    };
+    const skip = async (i: number, reason: ProviderSwitch['reason'], detail?: string) => {
+      const s = { from: this.id(views[i]!.route, req), reason };
       switches.push(s);
+      considered[i]!.skipped = detail ?? reason;
       this.o.onSwitch?.({ ...s, profile: req.profile });
       await this.count(s.from, { [`switchedFrom:${reason}`]: 1 });
     };
 
-    const first = req.tools?.length ? this.o.toolsFirst : undefined;
-    const order = first
-      ? [...this.routes].sort((a, b) => Number(b.provider === first) - Number(a.provider === first))
-      : this.routes;
-
-    for (const route of order) {
+    const waiting: Array<{ i: number; delay: number }> = [];
+    for (const [i, v] of views.entries()) {
       if (opts.signal?.aborted) throw new LlmError('cancelled', 'cancelled');
-      if (route.hasRoom && !(await route.hasRoom(req, priority).catch(() => false))) {
-        await skip(route, 'quota');
+      const allowed = allowance(i);
+      considered[i]!.allowedWaitMs = allowed;
+      if (!v.room) {
+        await skip(i, 'quota');
         continue;
       }
-      const delay = await route
-        .gate(req.profile)
-        .delayMs(priority, req)
-        .catch(() => 0);
-      if (delay > (this.o.maxWaitMs ?? 2000)) {
-        waiting.push({ route, delay });
-        if (this.routes.length > 1) await skip(route, 'cooldown');
+      if (v.waitMs > allowed) {
+        waiting.push({ i, delay: v.waitMs });
+        const reason =
+          v.limit === 'cooldown' || v.limit === 'too_large' ? v.limit : ('capacity' as const);
+        if (this.routes.length > 1) await skip(i, reason, v.limit);
         continue;
       }
       try {
-        return await this.attempt(route, req, callOpts, switches);
+        return routed(await this.attempt(v, req, { ...callOpts, maxWaitMs: allowed }), i, switches);
       } catch (e) {
         if (!(e instanceof LlmError) || e.kind === 'cancelled' || streamed || opts.signal?.aborted)
           throw e;
-        // The primary provider rejecting a request is usually the model's own malformed tool call: the agent loop
+        if (e.opts.code === 'capacity') {
+          // another call booked it first
+          waiting.push({ i, delay: e.retryAfterMs ?? Infinity });
+          await skip(i, 'capacity');
+          continue;
+        }
+        // The first provider rejecting a request is usually the model's own malformed tool call: the agent loop
         // recovers from that. "Too large" (413), or any other provider rejecting it, is worth another provider.
-        if (e.kind === 'bad_request' && e.opts.status !== 413 && route === this.routes[0]) throw e;
+        if (e.kind === 'bad_request' && e.opts.status !== 413 && i === 0) throw e;
         errors.push(e);
-        if (route !== order.at(-1)) await skip(route, e.kind);
+        if (i < views.length - 1) await skip(i, e.kind);
+        else considered[i]!.skipped = e.kind;
       }
     }
 
     if (!errors.length) {
-      const soonest = waiting.sort((a, b) => a.delay - b.delay)[0];
-      if (soonest) {
+      // Nobody is worth it by comparison, but somebody can still take it within the cap: the quickest of those.
+      const best = waiting
+        .filter((w) => w.delay <= cap)
+        .sort((a, b) => a.delay + views[a.i]!.latencyMs - (b.delay + views[b.i]!.latencyMs))[0];
+      if (best) {
         // it was passed over only for now: it is not a switch if it is the one that answers
-        const own = this.id(soonest.route, req);
-        const others = switches.filter((s) => s.from !== own);
-        return this.attempt(soonest.route, req, callOpts, others);
+        const own = this.id(views[best.i]!.route, req);
+        const res = await this.attempt(views[best.i]!, req, { ...callOpts, maxWaitMs: cap });
+        return routed(
+          res,
+          best.i,
+          switches.filter((s) => s.from !== own),
+        );
       }
-      throw new LlmError('no provider has allowance left', 'rate_limit');
+      if (views.every((v) => v.limit === 'too_large'))
+        throw new LlmError('request is larger than any provider allows', 'bad_request', {
+          status: 413,
+          retryable: false,
+        });
+      const soonest = Math.min(...waiting.map((w) => w.delay));
+      throw new LlmError('no provider has capacity left', 'rate_limit', {
+        ...(Number.isFinite(soonest) ? { retryAfterMs: soonest } : {}),
+      });
     }
     // Report the shortest wait there is, so the retry layer does not give up while someone frees up soon.
     const retryable = errors
@@ -125,12 +207,30 @@ export class FailoverProvider implements LlmProvider {
     const cooling = Math.min(...waiting.map((w) => w.delay));
     if (retryable && (retryable.retryAfterMs ?? 0) <= cooling) throw retryable;
     // Someone is only cooling down: report that, so the bounded retry and recovery path gets its chance.
-    if (waiting.length)
+    if (Number.isFinite(cooling))
       throw new LlmError('no provider can take the call now', 'rate_limit', {
         retryAfterMs: cooling,
         cause: errors.at(-1),
       });
     throw errors.at(-1)!;
+  }
+
+  /** If the shared state cannot be read, the route is assumed free: admission and the provider still enforce. */
+  private async view(
+    route: Route,
+    req: LlmRequest,
+    priority: 'interactive' | 'background',
+  ): Promise<View> {
+    const room = route.hasRoom ? await route.hasRoom(req, priority).catch(() => false) : true;
+    const peek = await route
+      .gate(req.profile)
+      .peek(priority, req)
+      .catch(() => ({
+        waitMs: 0,
+        latencyMs: 0,
+        estimate: { inputTokens: 0, outputTokens: 0 },
+      }));
+    return { route, room, ...peek };
   }
 
   private id(route: Route, req: LlmRequest) {
@@ -141,48 +241,45 @@ export class FailoverProvider implements LlmProvider {
     await this.o.stats?.add(id, utcDay((this.o.now ?? Date.now)()), counts).catch(() => undefined);
   }
 
-  private async attempt(
-    route: Route,
-    req: LlmRequest,
-    opts: LlmCallOptions,
-    switches: ProviderSwitch[],
-  ): Promise<LlmResponse> {
+  private async attempt(v: View, req: LlmRequest, opts: LlmCallOptions): Promise<LlmResponse> {
+    const { route } = v;
     const id = this.id(route, req);
     const gate = route.gate(req.profile);
     const done = await this.o.stats?.begin(id).catch(() => undefined);
     const who = opts.priority ?? 'interactive';
+    const used = (res: LlmResponse) => ({
+      inputTokens: res.usage.inputTokens,
+      outputTokens: res.usage.outputTokens,
+      reasoningTokens: res.usage.reasoningTokens ?? 0,
+      cachedInputTokens: res.usage.cachedInputTokens ?? 0,
+      estimatedInputTokens: v.estimate.inputTokens,
+      estimatedOutputTokens: v.estimate.outputTokens,
+      latencyMs: res.latencyMs,
+      waitedMs: res.waitedMs ?? 0,
+    });
     try {
       const res = await route.llm.chat(req, opts);
-      // Neither text nor a tool call answers nothing (e.g. a reasoning model that only thought).
-      if (!res.content?.trim() && !res.toolCalls.length)
+      const bad = defect(res);
+      if (bad) {
+        await this.count(id, used(res)); // the tokens were spent all the same
         throw new LlmError(
-          `${route.provider} returned an empty reply (${res.finishReason}, ${res.usage.outputTokens} output tokens)`,
+          `${route.provider} returned an ${bad === 'empty_reply' ? 'empty' : 'unreadable'} reply (${res.finishReason}, ${res.usage.outputTokens} output tokens)`,
           'invalid_response',
-          { retryable: true, code: EMPTY_REPLY },
+          { retryable: true, code: bad },
         );
+      }
       if (this.routes.length > 1) await gate.succeeded().catch(() => undefined);
-      await this.count(id, {
-        ok: 1,
-        [who]: 1,
-        inputTokens: res.usage.inputTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens ?? 0,
-        cachedInputTokens: res.usage.cachedInputTokens ?? 0,
-        latencyMs: res.latencyMs,
-        waitedMs: res.waitedMs ?? 0,
-      });
+      await this.count(id, { ok: 1, [who]: 1, ...used(res) });
       return {
         ...res,
         provider: route.provider,
         toolCalls: uniqueIds(res.toolCalls, req.messages),
-        ...(switches.length ? { switches } : {}),
       };
     } catch (e) {
-      if (e instanceof LlmError && e.kind !== 'cancelled') {
+      if (e instanceof LlmError && e.kind !== 'cancelled' && e.opts.code !== 'capacity') {
         await this.count(id, { [`failed:${e.kind}`]: 1, [who]: 1 });
         // With nowhere else to go, the breaker would only add waiting.
-        // One empty reply says nothing about the provider's health: no breaker for it.
-        if (this.routes.length > 1 && BREAKS.has(e.kind) && e.opts.code !== EMPTY_REPLY)
+        if (this.routes.length > 1 && BREAKS.has(e.kind) && !BAD_REPLY.has(e.opts.code ?? ''))
           await gate.failed().catch(() => undefined);
       }
       throw e;

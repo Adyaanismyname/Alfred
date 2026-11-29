@@ -6,7 +6,6 @@
 export interface Variant {
   name: string;
   description: string;
-  answerMode: 'structured' | 'natural';
   toolMode: 'all' | 'catalog';
   recentActions: boolean;
   prompt: 'legacy' | 'minimal';
@@ -24,17 +23,7 @@ const NEW_TOOLS = ['action_history'];
 export const VARIANTS: Variant[] = [
   {
     name: 'baseline',
-    description: 'submit_answer, all tools, rule-heavy prompt, history = final text only',
-    answerMode: 'structured',
-    toolMode: 'all',
-    recentActions: false,
-    prompt: 'legacy',
-    hideTools: NEW_TOOLS,
-  },
-  {
-    name: 'natural',
-    description: 'baseline + ordinary prose replies (same checks, no submit_answer)',
-    answerMode: 'natural',
+    description: 'all tools, rule-heavy prompt, history = final text only',
     toolMode: 'all',
     recentActions: false,
     prompt: 'legacy',
@@ -42,8 +31,7 @@ export const VARIANTS: Variant[] = [
   },
   {
     name: 'minimal-prompt',
-    description: 'natural + principle-based prompt instead of special-case rules',
-    answerMode: 'natural',
+    description: 'baseline + principle-based prompt instead of special-case rules',
     toolMode: 'all',
     recentActions: false,
     prompt: 'minimal',
@@ -52,7 +40,6 @@ export const VARIANTS: Variant[] = [
   {
     name: 'context',
     description: 'minimal-prompt + recent actions in context + action_history tool',
-    answerMode: 'natural',
     toolMode: 'all',
     recentActions: true,
     prompt: 'minimal',
@@ -60,7 +47,6 @@ export const VARIANTS: Variant[] = [
   {
     name: 'catalog',
     description: 'context + tool catalog with on-demand loading instead of all schemas up front',
-    answerMode: 'natural',
     toolMode: 'catalog',
     recentActions: true,
     prompt: 'minimal',
@@ -68,7 +54,6 @@ export const VARIANTS: Variant[] = [
   {
     name: 'catalog-cache',
     description: 'catalog + tool definitions and ids carried over between turns of a conversation',
-    answerMode: 'natural',
     toolMode: 'catalog',
     recentActions: true,
     prompt: 'minimal',
@@ -78,7 +63,6 @@ export const VARIANTS: Variant[] = [
   {
     name: 'context-effort-low',
     description: 'context with reasoning_effort=low',
-    answerMode: 'natural',
     toolMode: 'all',
     recentActions: true,
     prompt: 'minimal',
@@ -87,7 +71,6 @@ export const VARIANTS: Variant[] = [
   {
     name: 'context-effort-high',
     description: 'context with reasoning_effort=high',
-    answerMode: 'natural',
     toolMode: 'all',
     recentActions: true,
     prompt: 'minimal',

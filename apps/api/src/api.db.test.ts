@@ -209,7 +209,7 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
     const answer = (await json(await api('GET', `/v1/runs/${r.runId}`))).answer as string;
     expect(answer).toContain('Queued.');
     // no independent verifier exists for this stub tool, so the harness says so instead of implying certainty
-    expect(answer).toMatch(/demo send note, but I couldn't confirm it actually went through/);
+    expect(answer).toMatch(/^Done, not double-checked: demo send note/);
   });
 
   it('diagnostics report per-model usage, stage latency and LLM failures without any message text', async () => {
@@ -267,6 +267,19 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
             model: 'c',
             provider: 'cloudflare',
             switches: [{ from: 'groq:g', reason: 'rate_limit' }],
+            inputTokens: 5200,
+            outputTokens: 210,
+            neurons: 180,
+            latencyMs: 2900,
+            waitedMs: 0,
+            routing: {
+              why: 'switched:tpm',
+              priority: 'interactive',
+              estimatedInputTokens: 5600,
+              estimatedOutputTokens: 300,
+              estimatedNeurons: 199,
+              considered: [],
+            },
           },
         },
         {
@@ -295,6 +308,24 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
     expect(d.providerSwitches).toEqual([
       { from: 'groq:g', reason: 'rate_limit', answeredBy: 'cloudflare', n: 1 },
     ]);
+    expect(d.routing).toEqual([
+      {
+        provider: 'cloudflare',
+        why: 'switched:tpm',
+        priority: 'interactive',
+        calls: 1,
+        avgEstimatedIn: 5600,
+        avgActualIn: 5200,
+        avgEstimatedOut: 300,
+        avgActualOut: 210,
+        cachedIn: 0,
+        estimatedNeurons: 199,
+        neurons: 180,
+        p50LatencyMs: 2900,
+        totalWaitedMs: 0,
+      },
+    ]);
+    expect(d.recentRouting).toMatchObject([{ provider: 'cloudflare', neurons: 180 }]);
     const from = new Date(Date.now() - 3_600_000).toISOString();
     const latency = await api('GET', `/v1/diagnostics/latency?from=${from}`);
     expect(latency.status).toBe(200);

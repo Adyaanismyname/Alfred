@@ -1,15 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { LlmMessage } from '@alfred/llm-provider';
-import { renderAnswer, SUBMIT_ANSWER_TOOL, type StructuredAnswer } from './answer.js';
+import { confirmationLines } from './confirm.js';
 import { EvidenceLedger, isStale } from './evidence.js';
-import {
-  checkPlain,
-  checkStructured,
-  domainsIn,
-  numbersIn,
-  unsupportedFigures,
-} from './grounding.js';
-import { assessComplexity, escalationReason } from './routing.js';
+import { checkReply, numbersIn, unsupportedFigures } from './grounding.js';
+import { escalationReason } from './routing.js';
 import { SchemaValidator } from './schema.js';
 
 const ev = (
@@ -41,15 +35,6 @@ const ctx = (l: EvidenceLedger, contextText = 'Friday 27 November 2026, 17:00') 
   ledger: l,
   contextText,
 });
-const ans = (over: Partial<StructuredAnswer>): StructuredAnswer => ({
-  answer: 'Here is what I found.',
-  facts: [],
-  assumptions: [],
-  suggestions: [],
-  unknown: [],
-  ...over,
-});
-
 describe('SchemaValidator', () => {
   const v = new SchemaValidator();
   const schema = {
@@ -72,17 +57,6 @@ describe('SchemaValidator', () => {
   });
   it('treats a missing schema as "nothing to check"', () =>
     expect(v.validate(undefined, 123)).toEqual([]));
-  it('the submit_answer schema rejects malformed answers deterministically', () => {
-    const p = SUBMIT_ANSWER_TOOL.parameters;
-    expect(v.validate(p, ans({}))).toEqual([]);
-    expect(
-      v.validate(p, { ...ans({}), facts: [{ claim: 'x', evidence: [] }] }).length,
-    ).toBeGreaterThan(0); // fact needs evidence
-    expect(
-      v.validate(p, { ...ans({}), facts: [{ claim: 'x', evidence: ['not-an-id'] }] }).length,
-    ).toBeGreaterThan(0);
-    expect(v.validate(p, { answer: 'x' }).length).toBeGreaterThan(0);
-  });
 });
 
 describe('figures: hallucinated numbers are found, grounded ones are not', () => {
@@ -129,125 +103,31 @@ describe('figures: hallucinated numbers are found, grounded ones are not', () =>
   });
 });
 
-describe('structured answers', () => {
-  it('a fully grounded answer passes', () => {
+describe('shadow checks: domains', () => {
+  it('information crosses systems, and unrelated sources support nothing', () => {
     const l = new EvidenceLedger();
-    const e = ev(l, 'lms_get_assignments', {
-      assignments: [{ title: 'Lab 3', due: '2026-12-02T10:00:00Z' }],
-    });
-    const a = ans({
-      answer: 'You have 1 assignment due soon.',
-      facts: [{ claim: 'Lab 3 is due 2026-12-02 at 10:00', evidence: [e.id] }],
-    });
-    expect(checkStructured(a, ctx(l))).toEqual([]);
-  });
-  it('rejects citations that do not exist, that failed, or that are from the wrong area', () => {
-    const l = new EvidenceLedger();
-    const bad = ev(l, 'lms_get_assignments', {}, { ok: false, failure: 'timeout' });
-    const mail = ev(l, 'gmail_list_unread', { messages: [] });
-    const codes = checkStructured(
-      ans({
-        answer: 'ok',
-        facts: [
-          { claim: 'Lab 3 is an assignment', evidence: ['E99'] },
-          { claim: 'The assignment is due', evidence: [bad.id] },
-          { claim: 'The assignment is due Friday', evidence: [mail.id] },
-        ],
-      }),
-      ctx(l),
-    ).map((v) => v.code);
-    expect(codes).toEqual(expect.arrayContaining(['unknown_citation', 'failed_evidence_cited']));
-  });
-  it('an invented name, address or course code is caught even when the claim has no numbers', () => {
-    const l = new EvidenceLedger();
-    const e = ev(l, 'gmail_search_messages', {
-      messages: [{ from: 'Dr Khan <khan@nust.edu.pk>', subject: 'Thesis draft' }],
-    });
-    const check = (claim: string) =>
-      checkStructured(ans({ answer: 'Found.', facts: [{ claim, evidence: [e.id] }] }), ctx(l)).map(
-        (v) => v.code,
-      );
-    expect(check('Dr Khan wrote about the thesis draft')).toEqual([]);
-    expect(check('Professor Haider wrote about the thesis draft')).toContain('unsupported_entity');
-    expect(check('Dr Khan wrote from khan@evil.test')).toContain('unsupported_entity');
-    expect(check('Dr Khan wrote about CS999')).toContain('unsupported_entity');
-    // names the user supplied themselves are not inventions
-    const l2 = new EvidenceLedger();
-    const e2 = ev(l2, 'calendar_list_events', { events: [{ title: 'Call' }] });
-    expect(
-      checkStructured(
-        ans({ answer: 'ok', facts: [{ claim: 'The call with Ali is listed', evidence: [e2.id] }] }),
-        ctx(l2, 'schedule a call with Ali'),
-      ).map((v) => v.code),
-    ).toEqual([]);
-  });
-  it('information crosses systems: an email may legitimately support a statement about a quiz', () => {
-    const l = new EvidenceLedger();
-    const mail = ev(l, 'gmail_list_unread', {
-      messages: [{ subject: 'Quiz 2 rescheduled to 2026-12-03' }],
-    });
-    expect(
-      checkStructured(
-        ans({
-          answer: 'One email.',
-          facts: [{ claim: 'An email says Quiz 2 moved to 2026-12-03', evidence: [mail.id] }],
-        }),
-        ctx(l),
-      ),
-    ).toEqual([]);
-    // ...but a quiz claim with no email/lms/calendar evidence at all is still rejected
-    expect(
-      checkPlain('Your quiz is on Thursday.', ctx(new EvidenceLedger())).map((v) => v.code),
-    ).toContain('no_evidence_for_domain');
-    // coding data is not related to those: a "diff" claim needs a coding tool
-    expect(checkPlain('The diff touches three files.', ctx(l)).map((v) => v.code)).toContain(
+    ev(l, 'gmail_list_unread', { messages: [{ subject: 'Quiz 2 moved to 2026-12-03' }] });
+    expect(checkReply('An email says Quiz 2 moved to 2026-12-03.', ctx(l))).toEqual([]);
+    expect(checkReply('The diff touches three files.', ctx(l)).map((v) => v.code)).toContain(
       'no_evidence_for_domain',
     );
   });
   it('"calendar days" is arithmetic wording, not a claim about the calendar', () => {
-    expect(checkPlain('That date is five calendar days away.', ctx(new EvidenceLedger()))).toEqual(
+    expect(checkReply('That date is five calendar days away.', ctx(new EvidenceLedger()))).toEqual(
       [],
     );
     expect(
-      checkPlain('You have a meeting tomorrow.', ctx(new EvidenceLedger())).map((v) => v.code),
+      checkReply('You have a meeting tomorrow.', ctx(new EvidenceLedger())).map((v) => v.code),
     ).toContain('no_evidence_for_domain');
-  });
-  it('rejects a fact whose figure is not in its own cited evidence even if another call has it', () => {
-    const l = new EvidenceLedger();
-    const a = ev(l, 'lms_get_grades', { score: 70 });
-    ev(l, 'lms_get_assignments', { points: 95 });
-    expect(
-      checkStructured(
-        ans({ answer: 'Grade info.', facts: [{ claim: 'Your grade is 95', evidence: [a.id] }] }),
-        ctx(l),
-      ).map((v) => v.code),
-    ).toContain('unsupported_figure');
-  });
-  it('a headline that talks about the user\'s data with no evidence is rejected, an honest "unknown" is not', () => {
-    const l = new EvidenceLedger();
-    expect(
-      checkStructured(ans({ answer: 'Your assignment is due tomorrow.' }), ctx(l)).map(
-        (v) => v.code,
-      ),
-    ).toContain('no_evidence_for_domain');
-    expect(
-      checkStructured(
-        ans({
-          answer: "I couldn't check your assignments because the LMS is unavailable.",
-          unknown: ['assignment deadlines'],
-        }),
-        ctx(l),
-      ),
-    ).toEqual([]);
   });
 });
 
-describe('plain-text answers', () => {
+describe('shadow checks: plain text', () => {
   it('chit-chat passes; unsupported data claims do not', () => {
     const l = new EvidenceLedger();
-    expect(checkPlain('Hello! How can I help you today?', ctx(l))).toEqual([]);
+    expect(checkReply('Hello! How can I help you today?', ctx(l))).toEqual([]);
     expect(
-      checkPlain('You have 4 unread emails from your supervisor.', ctx(l)).map((v) => v.code),
+      checkReply('You have 4 unread emails from your supervisor.', ctx(l)).map((v) => v.code),
     ).toEqual(expect.arrayContaining(['no_evidence_for_domain', 'unsupported_figure']));
   });
   it('arithmetic done by the model is flagged; the same result from a tool is not', () => {
@@ -258,14 +138,14 @@ describe('plain-text answers', () => {
   });
 });
 
-describe('claims of completed actions', () => {
+describe('shadow checks: claims of completed actions', () => {
   it('"I sent it" with nothing executed is a violation; with a verified action it is fine', () => {
     const l = new EvidenceLedger();
-    expect(checkPlain('I sent the note to Dr Khan.', ctx(l)).map((v) => v.code)).toContain(
+    expect(checkReply('I sent the note to Dr Khan.', ctx(l)).map((v) => v.code)).toContain(
       'unverified_action_claim',
     );
     ev(l, 'demo_send_note', { queued: true }, { sideEffect: true, verified: 'verified' });
-    expect(checkPlain('I sent the note to Dr Khan.', ctx(l))).toEqual([]);
+    expect(checkReply('I sent the note to Dr Khan.', ctx(l))).toEqual([]);
   });
   it('saying a draft was made needs a draft to have been made', () => {
     const l = new EvidenceLedger();
@@ -275,58 +155,62 @@ describe('claims of completed actions', () => {
       'The message has been drafted.',
     ])
       expect(
-        checkPlain(claim, ctx(l)).map((v) => v.code),
+        checkReply(claim, ctx(l)).map((v) => v.code),
         claim,
       ).toContain('unverified_action_claim');
     ev(l, 'gmail_create_draft', { draftId: 'r1' }, { write: true });
-    expect(checkPlain("I've drafted that for you.", ctx(l))).toEqual([]);
+    expect(checkReply("I've drafted that for you.", ctx(l))).toEqual([]);
   });
   it('executed-but-unverified must be worded as such', () => {
     const l = new EvidenceLedger();
     ev(l, 'demo_send_note', { queued: true }, { sideEffect: true, verified: 'unavailable' });
-    expect(checkPlain('I sent the note.', ctx(l)).map((v) => v.code)).toContain(
+    expect(checkReply('I sent the note.', ctx(l)).map((v) => v.code)).toContain(
       'unverified_action_claim',
     );
     expect(
-      checkPlain('The note was sent, but I could not verify it independently.', ctx(l)),
+      checkReply('The note was sent, but I could not verify it independently.', ctx(l)),
     ).toEqual([]);
   });
   it('questions, intentions and pending approvals are not claims', () => {
     const l = new EvidenceLedger();
-    expect(checkPlain('I can send the note once you approve it.', ctx(l))).toEqual([]);
-    expect(checkPlain('Shall I send it?', ctx(l))).toEqual([]);
+    expect(checkReply('I can send the note once you approve it.', ctx(l))).toEqual([]);
+    expect(checkReply('Shall I send it?', ctx(l))).toEqual([]);
   });
 });
 
-describe('rendering', () => {
-  it('separates verified facts, assumptions, suggestions and unknowns, and cites sources with timestamps', () => {
+describe('confirmations are built from the execution record', () => {
+  it('names what the action was about and how it was verified', () => {
     const l = new EvidenceLedger();
-    const e = ev(l, 'lms_get_assignments', { assignments: [1] }, { stale: true });
-    const out = renderAnswer(
-      ans({
-        answer: 'One assignment.',
-        facts: [{ claim: 'Lab 3 is due soon', evidence: [e.id] }],
-        assumptions: ['You mean CS101'],
-        suggestions: ['Start tonight'],
-        unknown: ['Its weighting'],
-      }),
+    ev(
       l,
+      'gmail_send_draft',
+      { to: ['a@b.com'], subject: 'Lab\nreport' },
+      { sideEffect: true, verified: 'verified' },
     );
-    expect(out).toMatch(/Verified:\n• Lab 3 is due soon \[E1\] \(source data may be out of date\)/);
-    expect(out).toMatch(/Assumptions \(not verified\):\n• You mean CS101/);
-    expect(out).toMatch(/Suggestions \(my own ideas, not verified data\):\n• Start tonight/);
-    expect(out).toMatch(/Unknown \/ could not verify:\n• Its weighting/);
-    expect(out).toMatch(
-      /\[E1\] lms_get_assignments · call [^ ]+ · retrieved 2026-11-27 12:00 UTC · SOURCE DATA MAY BE OUT OF DATE/,
-    );
+    l.add({
+      tool: 'cli_execute_write',
+      toolCallId: 'c',
+      retrievedAt: '',
+      ok: true,
+      sideEffect: true,
+      verification: { status: 'unavailable' },
+      stale: false,
+      args: { program: 'gh', args: ['issue', 'close', '4'] },
+      data: { ok: false, stderr: 'denied' },
+    });
+    expect(confirmationLines(l)).toEqual([
+      'Confirmed: gmail send draft (a@b.com · Lab report).',
+      'Failed: cli execute write (gh issue close 4) did not report success.',
+    ]);
   });
-  it('failures and unverified actions are appended by code, whatever the model wrote', () => {
+  it('lookups and successful internal changes add nothing; a failed change is listed until redone', () => {
     const l = new EvidenceLedger();
     ev(l, 'gmail_search_messages', {}, { ok: false, failure: 'timeout' });
-    ev(l, 'demo_send_note', { ok: 1 }, { sideEffect: true, verified: 'unavailable' });
-    const out = renderAnswer(ans({ answer: 'All done, everything worked!' }), l);
-    expect(out).toMatch(/Tool problems[^\n]*\n• gmail_search_messages timed out \[E1\]/);
-    expect(out).toMatch(/demo_send_note: executed, not independently verified \[E2\]/);
+    ev(l, 'responsibility_add', {}, { write: true });
+    ev(l, 'gmail_create_draft', {}, { ok: false, failure: 'tool_error', write: true });
+    expect(confirmationLines(l)).toEqual(['Failed: gmail create draft did not report success.']);
+    ev(l, 'gmail_create_draft', { draftId: 'r1' }, { write: true });
+    expect(confirmationLines(l)).toEqual([]);
   });
 });
 
@@ -375,134 +259,12 @@ describe('evidence ledger', () => {
 });
 
 describe('routing and escalation', () => {
-  it('simple requests stay on the cheap model; multi-area or planning requests start on the strong one', () => {
-    expect(assessComplexity('What time is it?').complex).toBe(false);
-    expect(assessComplexity('Do I have any unread emails?').complex).toBe(false);
-    expect(
-      assessComplexity('Check my email and my assignments and tell me what to focus on').complex,
-    ).toBe(true);
-    expect(assessComplexity('Plan my week around my assignment deadlines').complex).toBe(true);
-    expect(domainsIn('email my professor about the quiz')).toEqual(
-      expect.arrayContaining(['email', 'academic']),
-    );
-  });
   it('escalates on repeated failure signals and not before', () => {
-    const base = { strikes: 0, toolFailures: 0, answerRejections: 0, malformedAnswers: 0 };
+    const base = { strikes: 0, toolFailures: 0 };
     expect(escalationReason(base)).toBeUndefined();
-    expect(escalationReason({ ...base, strikes: 1, toolFailures: 1 })).toBeUndefined();
+    expect(escalationReason({ strikes: 1, toolFailures: 1 })).toBeUndefined();
     expect(escalationReason({ ...base, strikes: 2 })).toMatch(/invalid/);
     expect(escalationReason({ ...base, toolFailures: 2 })).toMatch(/tool failures/);
-    expect(escalationReason({ ...base, answerRejections: 1 })).toMatch(/verification/);
-  });
-});
-
-describe('chat rendering (how a person texts)', () => {
-  const ledger = () => {
-    const l = new EvidenceLedger();
-    l.add({
-      tool: 'gmail_send_draft',
-      toolCallId: 'c1',
-      retrievedAt: '2026-11-27T10:00:00.000Z',
-      ok: true,
-      sideEffect: true,
-      write: true,
-      verification: { status: 'unverified' },
-      stale: false,
-      data: {},
-    });
-    return l;
-  };
-  it('has no headings, evidence ids or source list, but still says what matters', async () => {
-    const { renderChat } = await import('./answer.js');
-    const l = ledger();
-    const text = renderChat(
-      {
-        answer: 'You have two things due.',
-        facts: [
-          { claim: 'Quiz 3 is due Friday', evidence: ['E1'] },
-          { claim: 'Lab report is due Monday', evidence: ['E1'] },
-        ],
-        assumptions: ['you mean this week'],
-        suggestions: ['Start with the quiz'],
-        unknown: ['the grade weights'],
-      },
-      l,
-    );
-    expect(text).not.toMatch(/\[E\d|Sources:|Verified:|Assumptions \(/);
-    expect(text).toContain('- Quiz 3 is due Friday');
-    expect(text).toContain("I'm assuming you mean this week.");
-    expect(text).toContain("I couldn't find out: the grade weights.");
-    expect(text).toContain(
-      "I ran gmail send draft, but I couldn't confirm it actually went through.",
-    );
-  });
-  it('never hides a tool failure', async () => {
-    const { renderChat } = await import('./answer.js');
-    const l = new EvidenceLedger();
-    l.add({
-      tool: 'lms_get_assignments',
-      toolCallId: 'c2',
-      retrievedAt: '2026-11-27T10:00:00.000Z',
-      ok: false,
-      failure: 'timeout',
-      sideEffect: false,
-      write: false,
-      verification: { status: 'not_required' },
-      stale: false,
-      data: null,
-    });
-    expect(renderChat({ answer: 'Nothing found.' }, l)).toContain(
-      'Heads up: lms get assignments timed out',
-    );
-  });
-});
-
-describe('chat rendering does not repeat itself', () => {
-  it('drops a fact the headline already says, keeps one it does not, and adds no boilerplate for a verified action', async () => {
-    const { renderChat, covers } = await import('./answer.js');
-    const l = new EvidenceLedger();
-    l.add({
-      tool: 'responsibility_add',
-      toolCallId: 'c',
-      retrievedAt: '2026-11-27T10:00:00.000Z',
-      ok: true,
-      sideEffect: false,
-      write: true,
-      verification: { status: 'not_required' },
-      stale: false,
-      data: {},
-    });
-    l.add({
-      tool: 'whatsapp_send_message',
-      toolCallId: 'd',
-      retrievedAt: '2026-11-27T10:00:00.000Z',
-      ok: true,
-      sideEffect: true,
-      write: true,
-      verification: { status: 'verified' },
-      stale: false,
-      data: {},
-    });
-    const text = renderChat(
-      {
-        answer: "Done, I'll remind you about cancelling ChatGPT on Sunday and Monday.",
-        facts: [
-          { claim: "A reminder 'Cancel ChatGPT' was created", evidence: ['E1'] },
-          { claim: 'Reminders are set for Sunday and Monday morning', evidence: ['E1'] },
-          { claim: 'The plan renews on 3 December', evidence: ['E1'] },
-        ],
-      },
-      l,
-    );
-    expect(
-      covers(
-        'I will remind you about cancelling ChatGPT on Sunday',
-        'Reminder about cancelling ChatGPT on Sunday',
-      ),
-    ).toBe(true);
-    expect(text).toContain('renews on 3 December');
-    expect(text.match(/ChatGPT/g)!.length).toBe(1);
-    expect(text).not.toMatch(/done, and I checked|I ran/i);
   });
 });
 
@@ -511,7 +273,7 @@ describe('command output as evidence', () => {
   const codes = (tool: string, data: unknown) => {
     const l = new EvidenceLedger();
     ev(l, tool, data);
-    return checkPlain(claim, ctx(l)).map((v) => v.code);
+    return checkReply(claim, ctx(l)).map((v) => v.code);
   };
 
   it('a successful command supports statements about commits; failed ones and manuals do not', () => {

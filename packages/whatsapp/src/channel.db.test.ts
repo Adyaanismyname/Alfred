@@ -465,6 +465,25 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       expect(texts.some((t) => t?.includes('API caller'))).toBe(false);
     });
 
+    it('a run that fails after acting says what already ran, instead of inviting a repeat', async () => {
+      const r = await finish('FAILED', 'whatsapp', undefined, { failureReason: 'llm_server' });
+      await prisma.toolCall.create({
+        data: {
+          runId: r.id,
+          providerCallId: 'c1',
+          tool: 'gmail_send_draft',
+          args: {},
+          actionHash: 'h',
+          idempotencyKey: 'k',
+          sideEffect: true,
+          status: 'SUCCEEDED',
+        },
+      });
+      await ch.settler.tick();
+      await drain();
+      expect(tx.sent[0]!.text).toMatch(/already ran: gmail send draft\..*isn't done twice/);
+    });
+
     it('speaks the reply to a voice note when voice replies are on, and falls back to text on failure', async () => {
       build({ voiceReplies: 'when_voice' });
       await ch.inbox.receive(

@@ -124,7 +124,7 @@ async function main() {
       memories: new MemoryService(prisma, { onWarn: (m, c) => log.warn(c, m) }),
       timezone: env.USER_TIMEZONE,
       architecture: {
-        answerMode: env.AGENT_ANSWER_MODE,
+        shadowChecks: env.AGENT_SHADOW_CHECKS,
         toolMode: env.AGENT_TOOL_MODE,
         toolCacheTokens: env.AGENT_TOOL_CACHE_TOKENS,
         recentActions: env.AGENT_RECENT_ACTIONS,

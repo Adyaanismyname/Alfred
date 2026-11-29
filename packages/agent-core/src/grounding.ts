@@ -1,14 +1,12 @@
-import type { StructuredAnswer } from './answer.js';
-import { domainOfTool, type Domain, type EvidenceLedger } from './evidence.js';
+/**
+ * Heuristic answer checks. They run in SHADOW MODE only (evaluation): word lists cannot tell what a sentence means,
+ * and blocking on them rejected correct replies. Nothing here may change, delay or withhold what the owner reads.
+ */
+import type { LlmMessage } from '@alfred/llm-provider';
+import type { Domain, EvidenceLedger } from './evidence.js';
 
 export type ViolationCode =
-  | 'no_evidence_for_domain'
-  | 'unknown_citation'
-  | 'failed_evidence_cited'
-  | 'unsupported_figure'
-  | 'unsupported_entity'
-  | 'unverified_action_claim'
-  | 'uncited_domain_claim';
+  'no_evidence_for_domain' | 'unsupported_figure' | 'unverified_action_claim';
 
 export interface Violation {
   code: ViolationCode;
@@ -156,170 +154,34 @@ function actionViolations(text: string, ledger: EvidenceLedger): Violation[] {
   return out;
 }
 
-/** Checks for a structured answer. Returns an empty list when it is safe to show. */
-export function checkStructured(a: StructuredAnswer, ctx: SupportContext): Violation[] {
-  const { ledger } = ctx;
-  const v: Violation[] = [];
-
-  for (const f of a.facts) {
-    const cited = f.evidence.map((id) => ledger.get(id));
-    f.evidence.forEach((id, i) => {
-      const e = cited[i];
-      if (!e)
-        v.push({
-          code: 'unknown_citation',
-          message: `fact "${f.claim.slice(0, 80)}" cites ${id}, which does not exist.`,
-        });
-      else if (!e.ok)
-        v.push({
-          code: 'failed_evidence_cited',
-          message: `fact "${f.claim.slice(0, 80)}" cites ${id} (${e.tool}), which failed. Failed calls prove nothing.`,
-        });
-    });
-    const good = cited.filter((e) => e?.ok);
-    if (good.length) {
-      const bad = unsupportedFigures(
-        f.claim,
-        ctx,
-        good.map((e) => e!.id),
+/** Figures that are legitimately known without a tool: what the user said, the current time, confirmed facts. */
+export function groundingContext(messages: LlmMessage[]): string {
+  const parts: string[] = [];
+  for (const m of messages) {
+    if (m.role === 'user' && !m.content.startsWith('[harness]')) parts.push(m.content);
+    if (m.role === 'system')
+      parts.push(
+        ...m.content
+          .split('\n')
+          .filter((l) => l.startsWith('CURRENT_TIME:') || l.startsWith('- [')),
       );
-      if (bad.length)
-        v.push({
-          code: 'unsupported_figure',
-          message: `fact "${f.claim.slice(0, 80)}" contains ${bad.join(', ')}, which does not appear in the cited evidence. Use util_calculate / util_date_math for derived values, or remove it.`,
-        });
-    }
-    if (good.length) {
-      const ghosts = unsupportedEntities(
-        f.claim,
-        ctx,
-        good.map((e) => e!.id),
-      );
-      if (ghosts.length)
-        v.push({
-          code: 'unsupported_entity',
-          message: `fact "${f.claim.slice(0, 80)}" names ${ghosts.join(', ')}, which does not appear in the cited evidence or in the user's message.`,
-        });
-    }
-    v.push(...actionViolations(f.claim, ledger));
   }
-
-  // The headline is free prose, so it is held to the same standards as plain text.
-  v.push(...checkPlain(a.answer, ctx));
-  return dedupe(v);
+  return parts.join('\n');
 }
 
-/** Checks for a plain-text answer (also used for the structured headline). */
-export function checkPlain(text: string, ctx: SupportContext): Violation[] {
+/** What the heuristics would object to in this reply. */
+export function checkReply(text: string, ctx: SupportContext): Violation[] {
   const v = [...domainViolations(text, ctx.ledger), ...actionViolations(text, ctx.ledger)];
   const bad = unsupportedFigures(text, ctx);
   if (bad.length)
     v.push({
       code: 'unsupported_figure',
-      message: `the answer contains ${bad.join(', ')}, which does not appear in any tool result or in the user's message. Verify it with a tool or remove it.`,
+      message: `the answer contains ${bad.join(', ')}, which does not appear in any tool result or in the user's message.`,
     });
-  return dedupe(v);
+  return v.filter((x, i) => v.findIndex((y) => y.message === x.message) === i);
 }
-
-const dedupe = (v: Violation[]) =>
-  v.filter((x, i) => v.findIndex((y) => y.message === x.message) === i);
-
-/** Which areas does this text concern? Used for routing and tests. */
-export function domainsIn(text: string): Domain[] {
-  return (Object.keys(CLAIMS) as Domain[]).filter((d) => CLAIMS[d].regex.test(text));
-}
-
-export { domainOfTool };
 
 /** Sentences that assert a completed action ("I sent...", "was created"). Used by the evaluation scorer. */
 export function claimsActionDone(text: string): string[] {
   return sentences(text).filter((s) => ACTION_CLAIM.test(s) && !NEGATION.test(s));
-}
-
-const GENERIC: Record<ViolationCode, string> = {
-  no_evidence_for_domain: 'statements about your data that no tool had checked',
-  unknown_citation: 'a statement citing evidence that does not exist',
-  failed_evidence_cited: 'a statement citing a tool call that failed',
-  unsupported_figure: 'figures that no tool returned',
-  unsupported_entity: 'names or addresses that no tool returned',
-  unverified_action_claim: 'a claim that an action had been completed',
-  uncited_domain_claim: 'statements without a source',
-};
-
-/**
- * What to tell the USER when an answer is withheld. Deliberately generic: it must never repeat the rejected
- * claim (that would deliver the unverified content anyway).
- */
-export function describeViolations(v: Violation[]): string[] {
-  return [...new Set(v.map((x) => GENERIC[x.code]))];
-}
-
-/** Replace the numbers in `text` that nothing supports, so a dropped claim is not delivered through the back door. */
-export function maskUnsupported(text: string, ctx: SupportContext): string {
-  const bad = new Set(unsupportedFigures(text, ctx));
-  return text.replace(/\d+(?:\.\d+)?/g, (n) => (bad.has(Number(n)) ? '[unverified figure]' : n));
-}
-
-const ENTITY_STOP = new Set([
-  'the',
-  'you',
-  'your',
-  'yes',
-  'this',
-  'that',
-  'there',
-  'here',
-  'its',
-  'and',
-  'but',
-  'for',
-  'with',
-  'dr',
-  'prof',
-  'professor',
-  'mr',
-  'ms',
-  'mrs',
-  'today',
-  'tomorrow',
-  'yesterday',
-  'please',
-  'note',
-  'sorry',
-  'not',
-  'one',
-  'two',
-  'three',
-  'new',
-]);
-
-/** Email addresses, capitalised words (not sentence-initial), ALLCAPS and course-code style tokens. */
-export function entitiesIn(text: string): string[] {
-  const t = stripCitations(text);
-  const out = new Set<string>();
-  for (const m of t.matchAll(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) out.add(m[0].toLowerCase());
-  for (const s of t.split(/(?<=[.!?:])\s+|\n+/)) {
-    [...s.matchAll(/[A-Za-z][A-Za-z0-9'-]*/g)].forEach((m, i) => {
-      if (i === 0) return; // sentence-initial capitals carry no information
-      const w = m[0].replace(/'s$/i, '');
-      if (!(
-        /^[A-Z][a-z]{2,}$/.test(w) ||
-        /^[A-Z]{2,}[0-9]*$/.test(w) ||
-        /^[A-Z]{1,3}\d{2,}$/.test(w)
-      ))
-        return;
-      if (!ENTITY_STOP.has(w.toLowerCase())) out.add(w.toLowerCase());
-    });
-  }
-  return [...out];
-}
-
-/** Names/addresses in `text` that appear neither in the cited evidence (incl. call arguments) nor in the user's own words. */
-export function unsupportedEntities(
-  text: string,
-  ctx: SupportContext,
-  evidenceIds?: string[],
-): string[] {
-  const hay = `${ctx.ledger.corpus(evidenceIds).text}\n${ctx.contextText}`.toLowerCase();
-  return entitiesIn(text).filter((e) => !hay.includes(e));
 }

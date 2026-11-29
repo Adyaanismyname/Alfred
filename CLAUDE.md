@@ -57,8 +57,10 @@ Update the status file at the end of every milestone.
   rules, per-phrase handlers or response templates to fix one bad conversation (docs/AGENT_AUDIT.md says why). Fix the
   context, the tools or the prompt principles, and prove it with `pnpm eval:live` (dev scenarios to tune, held-out to
   confirm). Deterministic code is for authorization, validation, scheduling, idempotency, limits and verification.
-- Reliability is architecture (`docs/RELIABILITY.md`): never loosen `grounding.ts` or the answer flow to make a
-  model "pass". Run `pnpm test` (the 60-task oracle must stay at 100%) and, with a key, `pnpm eval`.
+- The model's reply is delivered as written (`docs/RELIABILITY.md`). `grounding.ts` is shadow-only evaluation: never make
+  it blocking again, never add words or exceptions to it, and never add a mandatory second model call to check answers.
+  Action confirmations come from the execution record (`confirm.ts`). Run `pnpm test` (the 60-task oracle must stay at
+  100%) and, with a key, `pnpm eval:live`.
 - Tool contracts: structured output with a declared `outputSchema`, and every instant returned in UTC AND local time
   (`<name>Local`). External-action tools need a `verify` policy + verifier tool.
 - When editing files with a script, assert that every replacement matched: prettier reflows code and a silent
