@@ -34,16 +34,16 @@ been run against the real providers.**
 5. **Settle** from the response: real usage replaces the estimate. Cached input is credited only when the provider
    reports it, never predicted. A refused call is given back; after a timeout or broken connection the booking stands.
 
-| Why a route is passed over                                 | What happens                                           |
-| ---------------------------------------------------------- | ------------------------------------------------------ |
-| Its wait beats the allowance above                         | next provider, at once                                 |
-| Request larger than a minute's tokens (or the set maximum) | next provider                                          |
-| 429                                                        | next provider; left alone until retry-after (max 1 h)  |
-| 5xx, timeout, connection, auth                             | next provider; breaker 15 s, doubling to 5 min         |
-| Empty reply, or a tool call without a name or JSON object  | next provider (a failed inference); no breaker         |
-| Request too large (413)                                    | next provider                                          |
-| Other rejected request on either Groq model                | not switched: the agent loop tells the model to fix it |
-| Cloudflare's daily budget (or the model's share) is spent  | skipped until 00:00 UTC                                |
+| Why a route is passed over                                | What happens                                           |
+| --------------------------------------------------------- | ------------------------------------------------------ |
+| Its wait beats the allowance above                        | next provider, at once                                 |
+| Input clearly over a minute's tokens (or the set maximum) | next provider                                          |
+| 429                                                       | next provider; left alone until retry-after (max 1 h)  |
+| 5xx, timeout, connection, auth                            | next provider; breaker 15 s, doubling to 5 min         |
+| Empty reply, or a tool call without a name or JSON object | next provider (a failed inference); no breaker         |
+| Request too large (413)                                   | next provider                                          |
+| Other rejected request on either Groq model               | not switched: the agent loop tells the model to fix it |
+| Cloudflare's daily budget (or the model's share) is spent | skipped until 00:00 UTC                                |
 
 If no provider can take the call within `LLM_ROUTING_MAX_WAIT_MS` (20 s), the call is refused at once: a chat message
 gets the "Nothing's broken" reply and background runs are retried later.

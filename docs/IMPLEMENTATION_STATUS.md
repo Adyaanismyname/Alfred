@@ -24,6 +24,9 @@ Cloudflare 20B. Both Cloudflare models share one account allowance. Cloudflare's
 (4006) now stops it for the day. Needs the new env variables in Dokploy. A resumed run now refuses to repeat a change
 it made before pausing (it forgot, so a model could redo a reminder or note after an approval).
 
+Fixed after the first production hour: one background call taught Groq 20B a size estimate that ruled out every chat
+request as too large, with no way to measure again. Now only an input clearly over the limit (15%) rules a route out.
+
 Verified: unit tests, build, lint, simulated benchmark (heavy day: 72 of 108 calls through, from 37). Not verified:
 either 20B against the real providers, or its answer quality.
 

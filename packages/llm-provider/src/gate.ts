@@ -107,6 +107,8 @@ export interface GateOptions {
 
 /** Starts pessimistic (more tokens than likely); corrected from the provider's reported usage. */
 const BYTES_PER_TOKEN = 3.5;
+/** How far past a per-minute limit the input estimate must be before a request is not even tried. */
+const SIZE_SLACK = 1.15;
 /** A booking that never reported back (crashed worker) stops counting as in flight after this. */
 const BOOKING_TTL_MS = 5 * 60_000;
 
@@ -186,8 +188,11 @@ export class RateLimitGate {
     let waitMs = Math.max(0, (s.cooldownUntil ?? 0) - t);
     let limit: Shortage | undefined = waitMs ? 'cooldown' : undefined;
     for (const [r, b] of this.buckets(s, t)) {
-      const need = r === 'tpm' || r === 'tpd' ? tokens : 1;
-      if (need > b.limit) return never;
+      const counted = r === 'tpm' || r === 'tpd';
+      // Estimates are rough, and a route that is never tried never measures better ones. Only an input clearly too
+      // big rules it out; otherwise the call needs at most a full budget, and the provider's own 413 is the authority.
+      if (counted && e.inputTokens > b.limit * SIZE_SLACK) return never;
+      const need = counted ? Math.min(tokens, b.limit) : 1;
       const floor =
         priority === 'background' ? Math.min((this.o.reserve ?? 0.3) * b.limit, b.limit - need) : 0;
       const short = floor + need - b.level;
