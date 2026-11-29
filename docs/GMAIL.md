@@ -61,6 +61,13 @@ never through the model. Details:
 - A file already copied is reused; nothing is downloaded twice. Size limit and storage: `ARTIFACT_*` (DEPLOYMENT.md).
 - Only the existing `gmail.readonly` scope is used: no new permission, no reconnect needed.
 
+**Outgoing files.** "email this to Ali with the PDF attached": `gmail_create_draft` / `gmail_create_reply_draft` take
+`attachmentIds` (any stored file: something you sent on WhatsApp, an email attachment, an LMS file from
+`lms_read_document`). Up to 10 files, 25 MB in total; the bytes go Postgres -> Gmail's upload endpoint, never through
+the model. The approval shows the files (`Attached: report.pdf (120 KB)`), and the content hash covers each file's name,
+type and size, so a draft whose files change is refused like one whose text changes. Drafts without files hash exactly
+as before (already-scheduled emails are unaffected). Uses `gmail.compose`, which you already granted.
+
 ## How it stays safe
 
 - An approval is bound to the draft's **content hash**. If the draft changes afterwards (in Gmail or anywhere), the
@@ -75,5 +82,4 @@ never through the model. Details:
 
 ## Not built yet
 
-Important-email classification and background sync (`gmail_get_important`), labels/archive, Calendar. Attaching files
-to outgoing email.
+Important-email classification and background sync (`gmail_get_important`), labels/archive, Calendar.

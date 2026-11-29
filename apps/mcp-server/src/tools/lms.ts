@@ -722,6 +722,7 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
     }),
     output: z.object({
       id: S,
+      artifactId: S.describe('the stored file, e.g. to attach to an email'),
       filename: S,
       course: S,
       section: N,
@@ -740,6 +741,7 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
       const md = (r.data ?? {}) as { section?: string };
       const head = {
         id: r.id,
+        artifactId: doc.attachmentId,
         filename: doc.filename,
         course: courseLabel(r.course),
         section: md.section ?? null,
@@ -804,6 +806,7 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
       files: z.array(
         z.object({
           id: S,
+          artifactId: N,
           filename: N,
           course: N,
           sizeBytes: Num,
@@ -840,6 +843,7 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
       const files = [
         ...ready.map((f) => ({
           id: f.id,
+          artifactId: f.doc.attachmentId,
           filename: f.doc.filename,
           course: f.course,
           sizeBytes: f.doc.sizeBytes,
@@ -847,6 +851,7 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
         })),
         ...failed.map((f) => ({
           id: f.id,
+          artifactId: null,
           filename: null,
           course: null,
           sizeBytes: null,

@@ -92,17 +92,17 @@ export const integrationDefs: ToolDef[] = [
   ),
   internal(
     'gmail_create_draft',
-    "Write a new email as a Gmail draft in the owner's account. Nothing is sent. Returns draftId and contentHash: pass both to gmail_send_draft (send now) or gmail_schedule_draft (send later).",
+    "Write a new email as a Gmail draft in the owner's account, optionally with stored files attached (attachmentIds). Nothing is sent. Returns draftId and contentHash: pass both to gmail_send_draft (send now) or gmail_schedule_draft (send later).",
     { accountArg: 'account' },
   ),
   internal(
     'gmail_create_reply_draft',
-    'Write a reply to a message as a draft in its thread (replyAll to include everyone). Nothing is sent. Returns draftId and contentHash.',
+    'Write a reply to a message as a draft in its thread (replyAll to include everyone), optionally with stored files attached (attachmentIds). Nothing is sent. Returns draftId and contentHash.',
     { accountArg: 'account' },
   ),
   approval(
     'gmail_send_draft',
-    'SEND a draft now. The owner approves this exact draft (they see recipients, subject and body); refuses if the draft changed.',
+    'SEND a draft now. The owner approves this exact draft (they see recipients, subject, body and attached files); refuses if the draft changed.',
     {
       previewTool: 'gmail_get_draft',
       verify: {

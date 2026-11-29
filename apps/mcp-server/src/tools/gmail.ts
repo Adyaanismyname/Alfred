@@ -154,6 +154,7 @@ const DraftOut = z.object({
   subject: z.string(),
   body: z.string(),
   threadId: z.string().nullable(),
+  attachments: z.array(z.object({ filename: z.string(), mimeType: z.string(), size: z.number() })),
 });
 
 function draftView(account: string, draft: { id: string; message: RawMessage }) {
@@ -168,6 +169,7 @@ function draftView(account: string, draft: { id: string; message: RawMessage }) 
     subject: c.subject,
     body: clip(c.body, BODY_CHARS),
     threadId: c.threadId ?? null,
+    attachments: c.attachments ?? [],
   };
 }
 
@@ -494,6 +496,25 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
     },
   });
 
+  /** Stored files (artifacts) to attach. Their bytes go from Postgres to Gmail, never through the model. */
+  const loadFiles = async (ids: string[] | undefined) => {
+    if (!ids?.length) return undefined;
+    const unique = [...new Set(ids)];
+    const rows = await d.prisma.attachment.findMany({
+      where: { id: { in: unique } },
+      select: { id: true, filename: true, mimeType: true, data: true },
+    });
+    const missing = unique.filter((id) => !rows.some((r) => r.id === id));
+    if (missing.length)
+      throw new ToolInputError(
+        `no stored file with id ${missing.join(', ')}; find it with attachment_list (no draft was written)`,
+      );
+    return unique.map((id) => {
+      const r = rows.find((x) => x.id === id)!;
+      return { filename: r.filename, mimeType: r.mimeType, data: new Uint8Array(r.data) };
+    });
+  };
+
   /** Create, then read back: the hash is computed from the draft as Gmail stored it, like at send time. */
   const createDraft = async (
     a: IntegrationAccount,
@@ -506,9 +527,19 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       throw new ToolInputError(e instanceof Error ? e.message : 'invalid draft');
     }
     const api = d.gmail(a.id);
-    const made = await gmailCall(api.createDraft(raw, m.threadId ?? undefined), 'no such thread');
+    const made = await gmailCall(
+      api.createDraft(raw, m.threadId ?? undefined, { upload: Boolean(m.files?.length) }),
+      'no such thread',
+    );
     return draftView(a.label, await api.getDraft(made.id));
   };
+  const attachmentIds = z
+    .array(z.string().uuid())
+    .max(10)
+    .optional()
+    .describe(
+      'stored files to attach: artifact ids from attachment_list, gmail_get_attachments, lms_read_document',
+    );
 
   defineTool(server, deps, {
     name: 'gmail_create_draft',
@@ -520,10 +551,13 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       bcc: AddressList.default([]),
       subject: z.string().max(300),
       body: z.string().min(1).max(50_000),
+      attachmentIds,
     }),
     output: DraftOut,
-    handler: async ({ account: label, ...m }) =>
-      createDraft(await accountFor(d, label, 'gmail_compose'), m),
+    handler: async ({ account: label, attachmentIds: ids, ...m }) => {
+      const a = await accountFor(d, label, 'gmail_compose');
+      return createDraft(a, { ...m, files: await loadFiles(ids) });
+    },
   });
 
   defineTool(server, deps, {
@@ -534,10 +568,12 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       messageId: z.string().min(1).max(100).describe('the message being answered'),
       body: z.string().min(1).max(50_000),
       replyAll: z.boolean().default(false),
+      attachmentIds,
     }),
     output: DraftOut,
-    handler: async ({ account: label, messageId, body, replyAll }) => {
+    handler: async ({ account: label, messageId, body, replyAll, attachmentIds: ids }) => {
       const a = await accountFor(d, label, 'gmail_compose');
+      const files = await loadFiles(ids);
       const m = await gmailCall(
         d.gmail(a.id).getMessage(messageId, 'full'),
         `no message ${messageId}`,
@@ -560,6 +596,7 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
         threadId: x.threadId,
         inReplyTo: x.messageIdHeader,
         references: [x.references, x.messageIdHeader].filter(Boolean).join(' ') || null,
+        files,
       });
     },
   });

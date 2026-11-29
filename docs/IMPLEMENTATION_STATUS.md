@@ -38,6 +38,11 @@ run against real Gmail, the real NUST LMS, real WAHA or a real model.**
   (`channel_outbound.delivery`, `deliveredAt`), never downgraded. A file given up on, or reported undelivered, gets a
   chat message. File uploads to WAHA get a longer timeout (up to 115 s, under the 120 s crashed-send window).
   WAHA pinned to `gows-2026.10.1` (file sending is in the free Core image only from 2026.6.1).
+- **Email attachments out** (follow-up, seen live: "send it and make sure you attached the attachment" could not be
+  done): `gmail_create_draft` / `gmail_create_reply_draft` take `attachmentIds`; multipart/mixed with RFC 2231 names,
+  sent through Gmail's multipart upload endpoint; the approval prompt lists the files; the content hash binds name,
+  type and size (not the bytes). `lms_read_document` / `lms_send_document` return `artifactId`. Tested with the fake
+  Gmail only; the upload endpoint has **not** been called against real Google.
 - `attachment_list` filters by id, source and name and shows each file's last send outcome. Prompt line about files
   updated (send the real file, never a link; say sent only when the result says so).
 - Tests: 20 new (544 total, all passing with Postgres and Redis): type sniffing and filenames, nested MIME, store

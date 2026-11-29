@@ -203,4 +203,37 @@ describe('draft composition and the content hash that binds an approval', () => 
     expect(raw).toMatch(/Subject: =\?UTF-8\?B\?/);
     expect(decodeHeader(raw.match(/Subject: (.*)\r\n/)![1]!)).toBe('Café ☕');
   });
+
+  it('attaches files as multipart/mixed with safe, encoded names, within Gmail’s limit', () => {
+    const pdf = new TextEncoder().encode('%PDF-1.4 demo');
+    const raw = Buffer.from(
+      buildRaw({
+        ...base,
+        files: [
+          { filename: 'Assignment ☕.pdf', mimeType: 'application/pdf', data: pdf },
+          { filename: 'a"b\r\nBcc: x@evil.com.txt', mimeType: 'text/plain\r\nX: y', data: pdf },
+        ],
+      }),
+      'base64url',
+    ).toString('utf8');
+    expect(raw).toMatch(/^Content-Type: multipart\/mixed; boundary="alfred-[0-9a-f]+"$/m);
+    expect(raw).toMatch(/filename\*=UTF-8''Assignment%20%E2%98%95\.pdf/);
+    expect(raw).not.toMatch(/^Bcc:/m); // a file name cannot inject a header
+    expect(raw).toMatch(/Content-Type: application\/octet-stream; name="a_b_Bcc: x@evil.com.txt"/);
+    expect(raw).toContain(Buffer.from(pdf).toString('base64'));
+    const big = new Uint8Array(26 * 1024 * 1024);
+    expect(() =>
+      buildRaw({ ...base, files: [{ filename: 'x.bin', mimeType: 'application/zip', data: big }] }),
+    ).toThrow(/25 MB/);
+  });
+
+  it('files are part of the approved content; a draft without files keeps its old hash', () => {
+    const h = draftHash(base);
+    expect(draftHash({ ...base, attachments: [] })).toBe(h); // already-approved scheduled emails still match
+    const one = { filename: 'a.pdf', mimeType: 'application/pdf', size: 100 };
+    const withFile = draftHash({ ...base, attachments: [one] });
+    expect(withFile).not.toBe(h);
+    expect(draftHash({ ...base, attachments: [{ ...one, size: 101 }] })).not.toBe(withFile);
+    expect(draftHash({ ...base, attachments: [{ ...one, filename: 'b.pdf' }] })).not.toBe(withFile);
+  });
 });

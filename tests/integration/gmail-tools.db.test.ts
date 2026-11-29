@@ -9,7 +9,7 @@ import {
   CredentialCipher,
   NotificationService,
 } from '@alfred/integrations';
-import { GmailApi, type RawMessage } from '@alfred/integrations/google';
+import { GmailApi, type RawMessage, type RawPart } from '@alfred/integrations/google';
 import { McpToolClient } from '@alfred/mcp-client';
 import { createLogger } from '@alfred/observability';
 import { accountFor, defaultRegistry, issueGrant } from '@alfred/permissions';
@@ -17,6 +17,7 @@ import type { GoogleOAuthService } from '@alfred/integrations/google';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { ScheduledEmailSender } from '../../apps/mcp-server/src/tools/gmail.js';
 import { dbDescribe, resetDb, testPrisma } from '../helpers/db.js';
+import { describeApproval } from '../../packages/whatsapp/src/index.js';
 import { docx, pdf } from '../helpers/fake-moodle.js';
 
 const TOKEN = 't'.repeat(40);
@@ -38,24 +39,65 @@ class FakeGmail {
   dynamic = new Map<string, () => RawMessage>();
   private n = 0;
 
-  /** RFC 5322 (as built by buildRaw) -> Gmail's parsed payload. */
-  parse(raw: string, threadId?: string): RawMessage {
-    const text = Buffer.from(raw, 'base64url').toString('utf8');
-    const [head, body = ''] = text.split('\r\n\r\n');
-    const headers = head!.split('\r\n').map((l) => {
+  /** One MIME entity (as built by buildRaw) -> Gmail's parsed part; attached files go to the attachment store. */
+  part(text: string, partId: string): RawPart {
+    const at = text.indexOf('\r\n\r\n');
+    const head = text.slice(0, at);
+    const body = text.slice(at + 4);
+    const headers = head.split('\r\n').map((l) => {
       const i = l.indexOf(':');
       return { name: l.slice(0, i), value: l.slice(i + 1).trim() };
     });
-    const plain = Buffer.from(body.replace(/\r\n/g, ''), 'base64').toString('utf8');
+    const type = headers.find((h) => h.name === 'Content-Type')?.value ?? 'text/plain';
+    const boundary = /boundary="([^"]+)"/.exec(type)?.[1];
+    if (boundary)
+      return {
+        partId,
+        mimeType: 'multipart/mixed',
+        headers,
+        parts: body
+          .split(`--${boundary}`)
+          .slice(1, -1)
+          .map((p, i) =>
+            this.part(
+              p.replace(/^\r\n/, '').replace(/\r\n$/, ''),
+              partId ? `${partId}.${i}` : `${i}`,
+            ),
+          ),
+      };
+    const data = Buffer.from(body.replace(/\r\n/g, ''), 'base64');
+    const disp = headers.find((h) => h.name === 'Content-Disposition')?.value ?? '';
+    const m = /filename="([^"]*)"/.exec(disp) ?? /filename\*=UTF-8''(\S+)/.exec(disp);
+    if (!m)
+      return {
+        partId,
+        mimeType: type.split(';')[0],
+        headers,
+        body: { data: data.toString('base64url') },
+      };
+    const aid = `att-${++this.n}`;
+    this.files.set(aid, data);
+    return {
+      partId,
+      mimeType: type.split(';')[0],
+      filename: decodeURIComponent(m[1]!),
+      headers,
+      body: { attachmentId: aid, size: data.length },
+    };
+  }
+
+  /** RFC 5322 (as built by buildRaw) -> Gmail's parsed message. */
+  parse(raw: string, threadId?: string): RawMessage {
     const id = `m${++this.n}`;
     return {
       id,
       threadId: threadId ?? `t${this.n}`,
       labelIds: ['DRAFT'],
       internalDate: String(Date.parse('2026-11-28T09:00:00Z')),
-      payload: { mimeType: 'text/plain', headers, body: { data: b64u(plain) } },
+      payload: this.part(Buffer.from(raw, 'base64url').toString('utf8'), ''),
     };
   }
+  uploads = 0;
 
   inbox(from: string, subject: string, body: string) {
     const id = `m${++this.n}`;
@@ -132,9 +174,10 @@ class FakeGmail {
 
   fetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
-    const path = url.pathname.replace('/gmail/v1/users/me', '');
+    const path = url.pathname.replace(/^(\/upload)?\/gmail\/v1\/users\/me/, '');
     const json = (v: unknown, status = 200) => Response.json(v, { status });
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    const upload = url.pathname.startsWith('/upload/');
+    const body = init?.body && !upload ? JSON.parse(String(init.body)) : undefined;
     let m: RegExpMatchArray | null;
     if (this.tokenExpired) return json({ error: { message: 'Invalid Credentials' } }, 401);
     if ((m = path.match(/^\/messages\/([^/]+)\/attachments\/(.+)$/))) {
@@ -154,6 +197,19 @@ class FakeGmail {
         id: m[1],
         messages: [...this.messages.values()].filter((x) => x.threadId === m![1]),
       });
+    if (path === '/drafts' && upload && url.searchParams.get('uploadType') === 'multipart') {
+      // multipart/related: JSON metadata, then the message as message/rfc822
+      this.uploads++;
+      const text = Buffer.from(init!.body as Uint8Array).toString('utf8');
+      const boundary = /boundary=(\S+)/.exec(new Headers(init!.headers).get('content-type')!)![1]!;
+      const [metaPart, msgPart] = text.split(`--${boundary}`).slice(1, 3);
+      const meta = JSON.parse(metaPart!.split('\r\n\r\n')[1]!);
+      const rfc822 = msgPart!.slice(msgPart!.indexOf('\r\n\r\n') + 4).replace(/\r\n$/, '');
+      const msg = this.parse(Buffer.from(rfc822).toString('base64url'), meta.message.threadId);
+      const id = `d${++this.n}`;
+      this.drafts.set(id, msg);
+      return json({ id, message: { id: msg.id, threadId: msg.threadId } });
+    }
     if (path === '/drafts' && init?.method === 'POST') {
       const msg = this.parse(body.message.raw, body.message.threadId);
       const id = `d${++this.n}`;
@@ -321,6 +377,85 @@ dbDescribe('Gmail tools over MCP (fake Gmail)', () => {
     expect(gmail.sends).toBe(1);
     const v = await call('gmail_verify_sent', { ...args, messageId: (sent.data as any).messageId });
     expect(v.data).toMatchObject({ verified: true });
+  });
+
+  it('attaches a stored file to an email, shows it for approval, and verifies the sent copy has it', async () => {
+    // the file the owner sent on WhatsApp earlier ("the attachment")
+    const file = await deps.artifacts.put({
+      direction: 'IN',
+      source: 'whatsapp',
+      filename: 'Alfred demo ☕.pdf',
+      mimeType: 'application/pdf',
+      data: pdf(['Alfred demo']),
+    });
+    const r = await call('gmail_create_draft', {
+      to: ['friend@seecs.edu.pk'],
+      subject: 'alfred be moving maddd',
+      body: 'bro alfred be moving maddddddd',
+      attachmentIds: [file.id],
+    });
+    expect(r.isError).toBe(false);
+    const d = r.data as any;
+    expect(gmail.uploads).toBe(1); // a message with files goes through the upload endpoint
+    expect(d.attachments).toEqual([
+      { filename: 'Alfred demo ☕.pdf', mimeType: 'application/pdf', size: file.sizeBytes },
+    ]);
+    expect(d.body).toBe('bro alfred be moving maddddddd');
+    const stored = [...gmail.files.values()].at(-1)!;
+    expect(stored.equals(Buffer.from(pdf(['Alfred demo'])))).toBe(true);
+    // the WhatsApp approval shows the file
+    const prompt = describeApproval({
+      tool: 'gmail_send_draft',
+      account: ME,
+      args: { draftId: d.draftId, contentHash: d.contentHash },
+      preview: (await call('gmail_get_draft', { draftId: d.draftId })).data,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect(prompt).toMatch(/Attached: Alfred demo ☕\.pdf \(1 KB\)/);
+    const args = { draftId: d.draftId, contentHash: d.contentHash };
+    const sent = await call('gmail_send_draft', args, true);
+    expect(sent.isError).toBe(false);
+    const v = await call('gmail_verify_sent', { ...args, messageId: (sent.data as any).messageId });
+    expect(v.data).toMatchObject({ verified: true });
+  });
+
+  it('an attachment is part of what is approved, and unknown file ids write no draft', async () => {
+    const file = await deps.artifacts.put({
+      direction: 'OUT',
+      source: 'generated',
+      filename: 'notes.txt',
+      mimeType: 'text/plain',
+      data: new TextEncoder().encode('hello'),
+    });
+    const plain = (await call('gmail_create_draft', { to: ['a@b.com'], subject: 'S', body: 'B' }))
+      .data as any;
+    const withFile = (
+      await call('gmail_create_draft', {
+        to: ['a@b.com'],
+        subject: 'S',
+        body: 'B',
+        attachmentIds: [file.id],
+      })
+    ).data as any;
+    expect(withFile.contentHash).not.toBe(plain.contentHash);
+    // approving the draft without the file does not let the one with the file go out
+    const r = await call(
+      'gmail_send_draft',
+      { draftId: withFile.draftId, contentHash: plain.contentHash },
+      true,
+    );
+    expect(r.isError).toBe(true);
+    expect(gmail.sends).toBe(0);
+    const before = gmail.drafts.size;
+    const bad = await call('gmail_create_draft', {
+      to: ['a@b.com'],
+      subject: 'S',
+      body: 'B',
+      attachmentIds: ['00000000-0000-4000-8000-000000000000'],
+    });
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.data)).toMatch(/no stored file/);
+    expect(gmail.drafts.size).toBe(before);
   });
 
   it('refuses to send a draft whose content changed after approval', async () => {

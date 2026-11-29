@@ -1,6 +1,8 @@
 import type { RawMessage } from './gmail-parse.js';
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
+/** The media-upload endpoint: needed for messages with files (the JSON endpoint caps the request at a few MB). */
+const UPLOAD = 'https://gmail.googleapis.com/upload/gmail/v1/users/me';
 
 /** Gmail answered with an HTTP error. A 4xx on a send means the email was NOT sent. */
 export class GmailApiError extends Error {
@@ -29,15 +31,28 @@ export class GmailApi {
     private readonly o: GmailApiOptions = {},
   ) {}
 
-  private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-    const res = await (this.o.fetch ?? fetch)(`${BASE}${path}`, {
+  private async call<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown,
+    upload?: { contentType: string; data: Buffer },
+  ): Promise<T> {
+    const res = await (this.o.fetch ?? fetch)(upload ? `${UPLOAD}${path}` : `${BASE}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${await this.token()}`,
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(upload
+          ? { 'content-type': upload.contentType }
+          : body === undefined
+            ? {}
+            : { 'content-type': 'application/json' }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(this.o.timeoutMs ?? 20_000),
+      body: upload
+        ? new Uint8Array(upload.data)
+        : body === undefined
+          ? undefined
+          : JSON.stringify(body),
+      signal: AbortSignal.timeout((this.o.timeoutMs ?? 20_000) * (upload ? 6 : 1)),
     });
     if (!res.ok) {
       // Only Google's own error text, which names the problem, never our request content.
@@ -91,8 +106,28 @@ export class GmailApi {
     return this.call('GET', `/threads/${encodeURIComponent(id)}?format=full`);
   }
 
-  createDraft(raw: string, threadId?: string): Promise<{ id: string; message: RawMessage }> {
-    return this.call('POST', '/drafts', { message: { raw, ...(threadId ? { threadId } : {}) } });
+  createDraft(
+    raw: string,
+    threadId?: string,
+    o: { upload?: boolean } = {},
+  ): Promise<{ id: string; message: RawMessage }> {
+    if (!o.upload)
+      return this.call('POST', '/drafts', { message: { raw, ...(threadId ? { threadId } : {}) } });
+    // multipart upload: JSON metadata (the thread) + the message itself as message/rfc822
+    const boundary = `alfred-upload-${Date.now().toString(36)}`;
+    const meta = JSON.stringify({ message: threadId ? { threadId } : {} });
+    const data = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
+          `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`,
+      ),
+      Buffer.from(raw, 'base64url'),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    return this.call('POST', '/drafts?uploadType=multipart', undefined, {
+      contentType: `multipart/related; boundary=${boundary}`,
+      data,
+    });
   }
 
   getDraft(id: string): Promise<{ id: string; message: RawMessage }> {
