@@ -126,6 +126,18 @@ export class Settler {
             `something went wrong on my side: ${r.failureReason ?? 'unknown reason'}`);
         text = `Sorry, I hit a snag and couldn't finish that (${why}). Mind asking me again?`;
       }
+      // "Ask me again" must never lead to doing something twice: say what had already gone through.
+      const acted =
+        r.status === 'FAILED'
+          ? await this.prisma.toolCall.findMany({
+              where: { runId: r.id, sideEffect: true, status: 'SUCCEEDED' },
+              select: { tool: true },
+            })
+          : [];
+      if (acted.length) {
+        const ran = [...new Set(acted.map((a) => a.tool.replace(/_/g, ' ')))].join(', ');
+        text = `I couldn't finish that, but this part already ran: ${ran}. Check it before asking me again, so it isn't done twice.`;
+      }
       const spoken = await this.wantsVoice(r.id);
       await this.outbox.enqueueText(keyOf(r), text, {
         kind: r.origin === 'whatsapp' ? 'reply' : 'followup',

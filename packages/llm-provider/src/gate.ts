@@ -4,57 +4,111 @@ import {
   type LlmProvider,
   type LlmRequest,
   type LlmResponse,
+  type LlmUsage,
   type RateLimitInfo,
 } from './index.js';
+import { toOpenAiMessages } from './openai.js';
 
 export type LlmPriority = 'interactive' | 'background';
 
-/** The provider's last reported budget, shared by every worker (absolute epoch ms). */
-export interface RateLimitState {
+/** Requests and tokens, per minute and per day. */
+export type Resource = 'rpm' | 'tpm' | 'rpd' | 'tpd';
+export type Limits = Partial<Record<Resource, number>>;
+const WINDOW_MS: Record<Resource, number> = {
+  rpm: 60_000,
+  tpm: 60_000,
+  rpd: 86_400_000,
+  tpd: 86_400_000,
+};
+
+/** A budget that refills continuously, from empty to `limit` in one window. Below 0 = booked ahead. */
+export interface Bucket {
+  limit: number;
+  level: number;
+  at: number;
+  /** The limit came from the provider's headers, which outrank the configured one. */
+  reported?: boolean;
+}
+
+/** One admitted call that has not reported back. */
+export interface Booking {
+  seq: number;
+  tokens: number;
+  until: number;
+}
+
+/** Everything known about one `provider:model`, shared by every worker. */
+export interface RateState {
   cooldownUntil?: number;
-  limitTokens?: number;
-  remainingTokens?: number;
-  tokensResetAt?: number;
-  limitRequests?: number;
-  remainingRequests?: number;
-  requestsResetAt?: number;
   /** Consecutive provider failures (circuit breaker). */
   failures?: number;
+  buckets?: Partial<Record<Resource, Bucket>>;
+  open?: Record<string, Booking>;
+  seq?: number;
+  /** The newest booking whose response headers were applied: an older answer arriving late is ignored. */
+  headerSeq?: number;
+  /** Moving averages of what this route actually did. */
+  latencyMs?: number;
+  outputTokens?: number;
+  bytesPerToken?: number;
 }
 
 /** Where the state lives: Redis across workers (task-engine RedisRateStore), memory for one process and tests. */
 export interface RateStateStore {
-  read(): Promise<RateLimitState>;
-  write(s: RateLimitState): Promise<void>;
-  /** Atomically take an estimate off the remaining budget, so concurrent admissions do not all spend the same tokens. */
-  spend(tokens: number): Promise<void>;
+  read(): Promise<RateState>;
+  /** Atomic read-modify-write. `change` mutates the state it is given and may run more than once. */
+  update<T>(change: (s: RateState) => T): Promise<T>;
 }
 
 export class InMemoryRateStore implements RateStateStore {
-  s: RateLimitState = {};
+  s: RateState = {};
   async read() {
-    return { ...this.s };
+    return structuredClone(this.s);
   }
-  async write(s: RateLimitState) {
-    this.s = { ...this.s, ...s };
-  }
-  async spend(tokens: number) {
-    if (this.s.remainingTokens !== undefined) this.s.remainingTokens -= tokens;
-    if (this.s.remainingRequests !== undefined) this.s.remainingRequests -= 1;
+  async update<T>(change: (s: RateState) => T) {
+    return change(this.s);
   }
 }
 
+export interface Estimate {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** What stands in the way. `too_large` can never be sent: its wait is infinite. */
+export type Shortage = Resource | 'cooldown' | 'too_large';
+export interface Plan {
+  waitMs: number;
+  limit?: Shortage;
+}
+
+export interface Admission {
+  ticket: string;
+  waitedMs: number;
+}
+
 export interface GateOptions {
-  /** Share of the provider's budget background calls must leave for interactive ones (default 0.3). */
+  /** The provider's published limits. Unset resources are not tracked. */
+  limits?: Limits;
+  /** A request estimated above this is not sent here (when something else can take it). */
+  maxRequestTokens?: number;
+  /** Share of every budget background calls must leave for interactive ones (default 0.3). */
   reserve?: number;
-  /** A background call waits at most this long in total, then goes anyway (default 10 min). */
-  maxBackgroundWaitMs?: number;
-  /** An interactive call waits out a shared cooldown at most this long (default 20 s). */
+  /** The longest a call waits for capacity when the caller does not say (defaults 20 s and 1 min). */
   maxInteractiveWaitMs?: number;
+  maxBackgroundWaitMs?: number;
+  /** Starting guesses, replaced by measurements as calls complete. */
+  expectedOutputTokens?: number;
+  expectedLatencyMs?: number;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-  onWait?: (i: { priority: LlmPriority; waitMs: number; reason: 'cooldown' | 'reserve' }) => void;
+  onWait?: (i: { priority: LlmPriority; waitMs: number; limit?: Shortage }) => void;
 }
+
+/** Starts pessimistic (more tokens than likely); corrected from the provider's reported usage. */
+const BYTES_PER_TOKEN = 3.5;
+/** A booking that never reported back (crashed worker) stops counting as in flight after this. */
+const BOOKING_TTL_MS = 5 * 60_000;
 
 const sleepFor = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
@@ -69,17 +123,26 @@ const sleepFor = (ms: number, signal?: AbortSignal) =>
     );
   });
 
-/** Rough input size of a request, for the shared budget estimate (corrected by the next response's headers). */
-const estimate = (r: LlmRequest) =>
-  Math.ceil(
-    JSON.stringify(r.messages).length / 4 + (r.tools ? JSON.stringify(r.tools).length / 4 : 0),
-  ) + r.maxOutputTokens;
+/** The request as it goes over the wire, in UTF-8 bytes: every message, tool schema and response schema. */
+export function requestBytes(r: LlmRequest): number {
+  return new TextEncoder().encode(
+    JSON.stringify({
+      messages: toOpenAiMessages(r.messages),
+      tools: r.tools?.map((t) => ({ type: 'function', function: t })),
+      response_format: r.jsonSchema,
+    }),
+  ).length;
+}
+
+const average = (old: number | undefined, x: number) =>
+  old === undefined ? x : old + 0.2 * (x - old);
 
 /**
- * Coordinates calls to one rate-limited provider across workers. It never changes what is asked or answered, only
- * when a call starts. Interactive calls wait only for a cooldown the provider imposed (a 429 another worker hit).
- * Background calls also leave `reserve` of the provider's remaining budget untouched and wait for its reset instead,
- * so a burst of briefings or summaries cannot use up the minute the owner is waiting in.
+ * The capacity of one rate-limited route, shared across workers. It never changes what is asked or answered, only
+ * whether and when a call starts. A call books its estimated cost atomically before it is sent, so concurrent calls
+ * cannot spend the same budget; the booking is corrected from the response. An interactive call may book ahead (the
+ * level goes negative and later calls queue behind it). A background call never books ahead and leaves `reserve` of
+ * every budget untouched.
  */
 export class RateLimitGate {
   constructor(
@@ -87,106 +150,208 @@ export class RateLimitGate {
     private readonly o: GateOptions = {},
   ) {}
 
-  async admit(priority: LlmPriority, req: LlmRequest, signal?: AbortSignal): Promise<number> {
-    const now = this.o.now ?? Date.now;
-    const sleep = this.o.sleep ?? sleepFor;
-    const cap =
-      priority === 'interactive'
-        ? (this.o.maxInteractiveWaitMs ?? 20_000)
-        : (this.o.maxBackgroundWaitMs ?? 600_000);
-    const start = now();
-    const need = estimate(req);
-    for (;;) {
-      const s = await this.store.read();
-      const t = now();
-      const { until, reason } = this.until(s, t, priority, need);
-      if (until <= t || t - start >= cap) {
-        await this.store.spend(need);
-        return t - start;
-      }
-      const waitMs = Math.min(until - t + 250, 60_000, cap - (t - start));
-      this.o.onWait?.({ priority, waitMs, reason });
-      await sleep(waitMs, signal);
-    }
+  private now() {
+    return (this.o.now ?? Date.now)();
   }
 
-  /** Background calls also wait for the reset rather than dip into the reserved share of the budget. */
-  private until(s: RateLimitState, t: number, priority: LlmPriority, need: number) {
-    let until = s.cooldownUntil ?? 0;
-    let reason: 'cooldown' | 'reserve' = 'cooldown';
-    if (priority === 'background') {
-      const reserve = this.o.reserve ?? 0.3;
-      const low = (rem?: number, lim?: number, reset?: number, cost = 1) =>
-        rem !== undefined &&
-        lim !== undefined &&
-        reset !== undefined &&
-        reset > t &&
-        rem - cost < lim * reserve;
-      for (const [rem, lim, reset, cost] of [
-        [s.remainingTokens, s.limitTokens, s.tokensResetAt, need],
-        [s.remainingRequests, s.limitRequests, s.requestsResetAt, 1],
-      ] as const)
-        if (low(rem, lim, reset, cost) && reset! > until) {
-          until = reset!;
-          reason = 'reserve';
-        }
+  estimate(s: RateState, req: LlmRequest): Estimate {
+    return {
+      inputTokens: Math.ceil(requestBytes(req) / (s.bytesPerToken ?? BYTES_PER_TOKEN)),
+      outputTokens: Math.min(
+        req.maxOutputTokens,
+        Math.ceil(s.outputTokens ?? this.o.expectedOutputTokens ?? 400),
+      ),
+    };
+  }
+
+  /** The buckets as of now, created full from the configured limits. */
+  private buckets(s: RateState, t: number): Array<[Resource, Bucket]> {
+    const all = (s.buckets ??= {});
+    for (const [r, limit] of Object.entries(this.o.limits ?? {}) as Array<[Resource, number]>) {
+      const b = (all[r] ??= { limit, level: limit, at: t });
+      if (!b.reported) b.limit = limit;
     }
-    return { until, reason };
+    const list = Object.entries(all) as Array<[Resource, Bucket]>;
+    for (const [r, b] of list) {
+      b.level = Math.min(b.limit, b.level + (Math.max(0, t - b.at) * b.limit) / WINDOW_MS[r]);
+      b.at = Math.max(b.at, t);
+    }
+    return list;
+  }
+
+  private plan(s: RateState, t: number, priority: LlmPriority, e: Estimate): Plan {
+    const tokens = e.inputTokens + e.outputTokens;
+    const never: Plan = { waitMs: Infinity, limit: 'too_large' };
+    if (tokens > (this.o.maxRequestTokens ?? Infinity)) return never;
+    let waitMs = Math.max(0, (s.cooldownUntil ?? 0) - t);
+    let limit: Shortage | undefined = waitMs ? 'cooldown' : undefined;
+    for (const [r, b] of this.buckets(s, t)) {
+      const need = r === 'tpm' || r === 'tpd' ? tokens : 1;
+      if (need > b.limit) return never;
+      const floor =
+        priority === 'background' ? Math.min((this.o.reserve ?? 0.3) * b.limit, b.limit - need) : 0;
+      const short = floor + need - b.level;
+      const wait = short > 0 ? Math.ceil((short * WINDOW_MS[r]) / b.limit) : 0;
+      if (wait > waitMs) [waitMs, limit] = [wait, r];
+    }
+    return { waitMs, ...(limit ? { limit } : {}) };
+  }
+
+  /** What sending this now would take. Books nothing. */
+  async peek(priority: LlmPriority, req: LlmRequest) {
+    const s = await this.store.read();
+    const estimate = this.estimate(s, req);
+    return {
+      ...this.plan(s, this.now(), priority, estimate),
+      estimate,
+      latencyMs: Math.round(s.latencyMs ?? this.o.expectedLatencyMs ?? 2000),
+    };
+  }
+
+  /** Books the capacity if it is free within `maxWaitMs` (background: only if it is free now). */
+  private book(priority: LlmPriority, req: LlmRequest, maxWaitMs: number) {
+    const ticket = crypto.randomUUID();
+    return this.store.update((s) => {
+      const t = this.now();
+      const estimate = this.estimate(s, req);
+      const plan = this.plan(s, t, priority, estimate);
+      if (plan.waitMs > maxWaitMs || (priority === 'background' && plan.waitMs > 0))
+        return { ...plan, ticket: undefined };
+      const tokens = estimate.inputTokens + estimate.outputTokens;
+      for (const [r, b] of this.buckets(s, t)) b.level -= r === 'tpm' || r === 'tpd' ? tokens : 1;
+      const open = (s.open ??= {});
+      for (const [id, b] of Object.entries(open)) if (b.until <= t) delete open[id];
+      s.seq = (s.seq ?? 0) + 1;
+      open[ticket] = { seq: s.seq, tokens, until: t + plan.waitMs + BOOKING_TTL_MS };
+      return { ...plan, ticket };
+    });
+  }
+
+  /** Waits for capacity and books it, or refuses if that would take longer than `maxWaitMs`. */
+  async admit(
+    priority: LlmPriority,
+    req: LlmRequest,
+    signal?: AbortSignal,
+    maxWaitMs?: number,
+  ): Promise<Admission> {
+    const sleep = this.o.sleep ?? sleepFor;
+    const cap =
+      maxWaitMs ??
+      (priority === 'interactive'
+        ? (this.o.maxInteractiveWaitMs ?? 20_000)
+        : (this.o.maxBackgroundWaitMs ?? 60_000));
+    const start = this.now();
+    for (;;) {
+      const left = Math.max(0, cap - (this.now() - start));
+      const b = await this.book(priority, req, left);
+      if (b.ticket) {
+        if (b.waitMs > 0) {
+          this.o.onWait?.({ priority, waitMs: b.waitMs, limit: b.limit });
+          await sleep(b.waitMs, signal).catch(async (e: unknown) => {
+            await this.settle(b.ticket, { refused: true });
+            throw e;
+          });
+        }
+        return { ticket: b.ticket, waitedMs: this.now() - start };
+      }
+      // a background call books nothing ahead: it sleeps and asks again
+      if (priority === 'background' && b.waitMs <= left && b.waitMs > 0) {
+        const waitMs = Math.min(b.waitMs + 50, 60_000);
+        this.o.onWait?.({ priority, waitMs, limit: b.limit });
+        await sleep(waitMs, signal);
+        continue;
+      }
+      if (b.limit === 'too_large')
+        throw new LlmError('request is larger than this provider allows', 'bad_request', {
+          status: 413,
+          code: 'capacity',
+          retryable: false,
+        });
+      throw new LlmError(`no capacity within ${cap} ms (${b.limit})`, 'rate_limit', {
+        code: 'capacity',
+        retryAfterMs: b.waitMs,
+      });
+    }
   }
 
   /**
-   * How long until the provider is expected to accept this call (0 = now): a cooldown, a reported budget too small
-   * for the input, or for background calls the reserve. Only a router asks; `admit` decides what actually waits.
+   * Corrects a booking from what happened. `refused`: the provider did no work, so it is given back. Otherwise the
+   * reported usage replaces the estimate (cached input is not counted by Groq, and only reported hits are credited);
+   * without usage the booking stands. The provider's own headers outrank this arithmetic.
    */
-  async delayMs(priority: LlmPriority, req: LlmRequest): Promise<number> {
-    const s = await this.store.read();
-    const t = (this.o.now ?? Date.now)();
-    const input = estimate(req) - req.maxOutputTokens;
-    let { until } = this.until(s, t, priority, estimate(req));
-    if (s.remainingTokens !== undefined && s.remainingTokens < input)
-      until = Math.max(until, s.tokensResetAt ?? 0);
-    if (s.remainingRequests !== undefined && s.remainingRequests < 1)
-      until = Math.max(until, s.requestsResetAt ?? 0);
-    return Math.max(0, until - t);
+  async settle(
+    ticket: string | undefined,
+    o: {
+      refused?: boolean;
+      usage?: LlmUsage;
+      rateLimit?: RateLimitInfo;
+      latencyMs?: number;
+      bytes?: number;
+    },
+  ): Promise<void> {
+    await this.store.update((s) => {
+      const t = this.now();
+      const mine = ticket ? s.open?.[ticket] : undefined;
+      if (ticket) delete s.open?.[ticket];
+      const u = o.usage;
+      const reported = Boolean(u && (u.inputTokens || u.outputTokens));
+      for (const [r, b] of this.buckets(s, t)) {
+        if (!mine) break;
+        const tokens = r === 'tpm' || r === 'tpd';
+        if (o.refused) b.level += tokens ? mine.tokens : 1;
+        else if (reported && tokens)
+          b.level += mine.tokens - (u!.inputTokens - (u!.cachedInputTokens ?? 0) + u!.outputTokens);
+        b.level = Math.min(b.level, b.limit);
+      }
+      const h = o.rateLimit;
+      if (h && (!mine || mine.seq >= (s.headerSeq ?? 0))) {
+        if (mine) s.headerSeq = mine.seq;
+        const open = Object.values(s.open ?? {});
+        const apply = (r: Resource, limit?: number, remaining?: number, pending = 0) => {
+          const all = (s.buckets ??= {});
+          const max = limit ?? all[r]?.limit;
+          // calls still in flight may not be in the provider's figure yet: subtracting them can only be cautious
+          if (max !== undefined && remaining !== undefined)
+            all[r] = { limit: max, level: remaining - pending, at: t, reported: true };
+        };
+        apply(
+          'tpm',
+          h.limitTokens,
+          h.remainingTokens,
+          open.reduce((n, b) => n + b.tokens, 0),
+        );
+        apply('rpd', h.limitRequests, h.remainingRequests, open.length);
+      }
+      if (!o.refused && reported) {
+        if (o.latencyMs !== undefined) s.latencyMs = average(s.latencyMs, o.latencyMs);
+        s.outputTokens = average(s.outputTokens, u!.outputTokens);
+        if (o.bytes && u!.inputTokens)
+          s.bytesPerToken = average(
+            s.bytesPerToken,
+            Math.min(6, Math.max(2, o.bytes / u!.inputTokens)),
+          );
+      }
+    });
   }
 
   /** The provider failed (not a rate limit): leave it alone for 15 s, doubling to at most 5 minutes. */
   async failed(): Promise<void> {
-    const failures = ((await this.store.read()).failures ?? 0) + 1;
-    await this.store.write({ failures });
+    const failures = await this.store.update((s) => (s.failures = (s.failures ?? 0) + 1));
     await this.cooldown(Math.min(15_000 * 2 ** (failures - 1), 300_000));
   }
 
   async succeeded(): Promise<void> {
-    if ((await this.store.read()).failures) await this.store.write({ failures: 0 });
+    await this.store.update((s) => void delete s.failures);
   }
 
-  /** The provider's headers after a response: the real remaining budget. */
-  async observe(r?: RateLimitInfo): Promise<void> {
-    if (!r) return;
-    const now = (this.o.now ?? Date.now)();
-    await this.store.write({
-      ...(r.limitTokens !== undefined ? { limitTokens: r.limitTokens } : {}),
-      ...(r.remainingTokens !== undefined ? { remainingTokens: r.remainingTokens } : {}),
-      ...(r.resetTokensMs !== undefined ? { tokensResetAt: now + r.resetTokensMs } : {}),
-      ...(r.limitRequests !== undefined ? { limitRequests: r.limitRequests } : {}),
-      ...(r.remainingRequests !== undefined ? { remainingRequests: r.remainingRequests } : {}),
-      ...(r.resetRequestsMs !== undefined ? { requestsResetAt: now + r.resetRequestsMs } : {}),
-    });
-  }
-
-  /**
-   * A 429: every worker pauses until the provider's retry-after (a daily limit can mean an hour; waits stay capped by
-   * maxInteractiveWaitMs / maxBackgroundWaitMs, and a FailoverProvider routes around it meanwhile).
-   */
+  /** A 429: every worker pauses until the provider's retry-after (a daily limit can mean an hour). */
   async cooldown(retryAfterMs: number): Promise<void> {
-    const until = (this.o.now ?? Date.now)() + Math.min(Math.max(retryAfterMs, 1000), 3_600_000);
-    const s = await this.store.read();
-    if ((s.cooldownUntil ?? 0) < until) await this.store.write({ cooldownUntil: until });
+    const until = this.now() + Math.min(Math.max(retryAfterMs, 1000), 3_600_000);
+    await this.store.update((s) => void (s.cooldownUntil = Math.max(s.cooldownUntil ?? 0, until)));
   }
 }
 
-/** Routes every call through the gate. Sits under RetryingProvider, so each retry is admitted (and recorded) too. */
+/** Books capacity for every call of a route. Sits under the router and the retry layer, so each attempt is counted. */
 export class GatedProvider implements LlmProvider {
   readonly name: string;
   constructor(
@@ -196,18 +361,30 @@ export class GatedProvider implements LlmProvider {
     this.name = inner.name;
   }
   async chat(req: LlmRequest, opts: LlmCallOptions = {}): Promise<LlmResponse> {
-    // Fail open: if the shared state is unreachable (Redis down) the call goes ahead, like before the gate existed.
-    const waited = await this.gate
-      .admit(opts.priority ?? 'interactive', req, opts.signal)
+    // Fail open: if the shared state is unreachable (Redis down) the call goes ahead; the provider still enforces.
+    const admitted = await this.gate
+      .admit(opts.priority ?? 'interactive', req, opts.signal, opts.maxWaitMs)
       .catch((e: unknown) => {
-        if (e instanceof LlmError && e.kind === 'cancelled') throw e;
-        return 0;
+        if (e instanceof LlmError) throw e;
+        return undefined;
       });
+    const settle = (o: Parameters<RateLimitGate['settle']>[1]) =>
+      this.gate.settle(admitted?.ticket, o).catch(() => undefined);
     try {
       const res = await this.inner.chat(req, opts);
-      await this.gate.observe(res.rateLimit).catch(() => undefined);
+      await settle({
+        usage: res.usage,
+        rateLimit: res.rateLimit,
+        latencyMs: res.latencyMs,
+        bytes: requestBytes(req),
+      });
+      const waited = admitted?.waitedMs;
       return waited ? { ...res, waitedMs: (res.waitedMs ?? 0) + waited } : res;
     } catch (e) {
+      // anything else (timeout, broken connection, server error) may have run: the booking stands
+      await settle({
+        refused: e instanceof LlmError && ['rate_limit', 'auth', 'bad_request'].includes(e.kind),
+      });
       if (e instanceof LlmError && e.kind === 'rate_limit')
         await this.gate.cooldown(e.retryAfterMs ?? 5000).catch(() => undefined);
       throw e;

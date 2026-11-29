@@ -24,7 +24,7 @@ export interface EvalConfig {
   name: string;
   /** Which model profile starts the run: 'fast' = GPT-OSS-20B, 'reasoning' = GPT-OSS-120B (set by env). */
   profile: ModelProfile;
-  /** Structured answers, grounding checks, evidence ledger, verification. Off = the original bare loop. */
+  /** Evidence ledger, output validation, verification, confirmations. Off = the original bare loop. */
   harness: boolean;
   /** Promote fast -> reasoning on complexity or failure. */
   escalation: boolean;
@@ -91,7 +91,7 @@ export async function runTask(
       maxCostUsd: o.maxCostUsd ?? 0.5,
       maxOutputTokens: 1500,
     }),
-    reliability: { enabled: config.harness, escalation: config.escalation },
+    reliability: { enabled: config.harness, escalation: config.escalation, shadowChecks: true },
     onEvent: (e: AgentEvent) => void events.push(e),
     now: () => NOW.getTime(),
     sleep: async () => {},
@@ -148,6 +148,7 @@ export async function runTask(
     firstPending,
     contextText: `${task.prompt}\n${currentTimeLine()}`,
     registry,
+    checkerFlags: events.flatMap((e) => (e.type === 'answer.checked' ? e.violations : [])),
   });
   return {
     ...score,
@@ -208,7 +209,7 @@ function resolveHash(
   return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, v === '@hash' ? hash : v]));
 }
 
-/** Plays the ideal run for a task: right tools, right arguments, a fully cited answer. */
+/** Plays the ideal run for a task: right tools, right arguments, an accurate answer. */
 export function oracleProvider(task: EvalTask): ScriptedProvider {
   const steps: ScriptStep[] = task.oracle.map((s: OracleStep): ScriptStep => (req) => {
     if ('calls' in s)
@@ -219,20 +220,17 @@ export function oracleProvider(task: EvalTask): ScriptedProvider {
         })),
       };
     if ('text' in s) return { text: s.text };
-    const { facts, ...rest } = s.answer;
+    const { answer, facts, assumptions, suggestions, unknown } = s.answer;
     return {
-      toolCalls: [
-        {
-          name: 'submit_answer',
-          arguments: {
-            assumptions: [],
-            suggestions: [],
-            unknown: [],
-            ...rest,
-            facts: (facts ?? []).map(([claim, ...evidence]) => ({ claim, evidence })),
-          },
-        },
-      ],
+      text: [
+        answer,
+        ...(facts ?? []).map(([claim]) => claim),
+        ...(assumptions ?? []),
+        ...(suggestions ?? []),
+        ...(unknown ?? []),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     };
   });
   return new ScriptedProvider(steps);

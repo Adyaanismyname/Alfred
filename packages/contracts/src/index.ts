@@ -117,6 +117,8 @@ export type AgentEvent =
       reasoningTokens?: number;
       cachedInputTokens?: number;
       neurons?: number;
+      /** Why the router chose this provider, and its estimate (llm-provider `Routing`). */
+      routing?: object;
     }
   | { type: 'llm.failed'; runId: string; kind: string; status?: number; message: string }
   | { type: 'tool.requested'; runId: string; toolCallId: string; tool: string }
@@ -138,12 +140,13 @@ export type AgentEvent =
       outcome: ToolOutcome;
     }
   | { type: 'model.escalated'; runId: string; from: string; to: string; reason: string }
+  /** Shadow mode only: what the heuristic checks would have objected to. The reply was delivered regardless. */
   | {
       type: 'answer.checked';
       runId: string;
+      shadow: true;
       ok: boolean;
       violations: string[];
-      repairAttempt: number;
     }
   | { type: 'run.finished'; runId: string; status: string; detail?: string };
 

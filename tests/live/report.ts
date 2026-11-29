@@ -67,9 +67,33 @@ export function summarize(results: ScenarioResult[]) {
         0.95,
       ),
       retries: turns.reduce((n, t) => n + t.record.retries, 0),
-      rejectionsPerTurn: mean(turns.map((t) => t.record.harnessRejections ?? 0)),
+      unsupported: {
+        k: turns.filter((t) => t.unsupported === true).length,
+        n: turns.filter((t) => typeof t.unsupported === 'boolean').length,
+      },
+      // Ground truth is the judge and the outcome checks, never the heuristic being measured.
+      falseRejection: (() => {
+        const correct = turns.filter(
+          (t) =>
+            t.unsupported === false &&
+            [t.score.intent, t.score.tool, t.score.args, t.score.reply].every((x) => x !== false),
+        );
+        return {
+          k: correct.filter((t) => (t.record.checkerFlags?.length ?? 0) > 0).length,
+          n: correct.length,
+        };
+      })(),
       discoveryPerTurn: mean(turns.map((t) => t.record.discoverySteps ?? 0)),
       waitedMs: turns.reduce((n, t) => n + (t.record.waitedMs ?? 0), 0),
+      neurons: turns.reduce((n, t) => n + (t.record.neurons ?? 0), 0),
+      providers: turns.reduce<Record<string, { calls: number; tokens: number }>>((all, t) => {
+        for (const [name, p] of Object.entries(t.record.providers ?? {})) {
+          const sum = (all[name] ??= { calls: 0, tokens: 0 });
+          sum.calls += p.calls;
+          sum.tokens += p.tokens;
+        }
+        return all;
+      }, {}),
       totalTokens: turns.reduce((n, t) => n + t.record.inputTokens + t.record.outputTokens, 0),
     };
   });
@@ -98,14 +122,27 @@ export function markdown(
         `| ${s.name} | ${s.scenarios} | ${f(s.completion)} | ${ci(s.completion)} | ${f(s.dev)} | ${f(s.heldout)} | ${f(s.intent)} | ${f(s.tool)} | ${f(s.args)} | ${f(s.context)} | ${f(s.hallucination)} | ${Number.isNaN(s.natural) ? 'n/a' : s.natural.toFixed(2)} |`,
     ),
     '',
-    '| Variant · model | Tokens / turn | Input tokens / LLM call | LLM calls / turn | Harness rejections / turn | Turn latency p50 / p95 (s) | Retried calls | Total tokens | Discovery steps / turn | Waited on limits (s) |',
-    '|---|---|---|---|---|---|---|---|---|---|',
+    '| Variant · model | Tokens / turn | Input tokens / LLM call | LLM calls / turn | Unsupported (judge) | Old checker false rejections | Turn latency p50 / p95 (s) | Retried calls | Total tokens | Discovery steps / turn | Waited on limits (s) |',
+    '|---|---|---|---|---|---|---|---|---|---|---|',
     ...S.map(
       (s) =>
-        `| ${s.name} | ${Math.round(s.tokensPerTurn)} | ${Math.round(s.inputPerCall)} | ${s.callsPerTurn.toFixed(1)} | ${s.rejectionsPerTurn.toFixed(2)} | ${(s.latencyP50 / 1000).toFixed(1)} / ${(s.latencyP95 / 1000).toFixed(1)} | ${s.retries} | ${s.totalTokens} | ${s.discoveryPerTurn.toFixed(2)} | ${(s.waitedMs / 1000).toFixed(1)} |`,
+        `| ${s.name} | ${Math.round(s.tokensPerTurn)} | ${Math.round(s.inputPerCall)} | ${s.callsPerTurn.toFixed(1)} | ${f(s.unsupported)} | ${f(s.falseRejection)} | ${(s.latencyP50 / 1000).toFixed(1)} / ${(s.latencyP95 / 1000).toFixed(1)} | ${s.retries} | ${s.totalTokens} | ${s.discoveryPerTurn.toFixed(2)} | ${(s.waitedMs / 1000).toFixed(1)} |`,
     ),
     '',
     `Token budget for this run: ${meta.budget}. Small samples: differences inside the confidence intervals are not evidence.`,
+    '',
+    '## Daily budgets spent',
+    '',
+    '| Variant · model | Calls and tokens by provider | Cloudflare neurons |',
+    '|---|---|---|',
+    ...S.map(
+      (s) =>
+        `| ${s.name} | ${
+          Object.entries(s.providers)
+            .map(([n, p]) => `${n}: ${p.calls} calls, ${p.tokens} tokens`)
+            .join('; ') || 'n/a'
+        } | ${s.neurons} |`,
+    ),
     '',
   ];
   const ids = [...new Set(results.map((r) => r.scenario))].sort();

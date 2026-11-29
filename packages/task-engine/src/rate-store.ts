@@ -1,36 +1,19 @@
 import { Redis } from 'ioredis';
 import type { ConnectionOptions } from 'bullmq';
-import {
-  utcDay,
-  type RateLimitState,
-  type RateStateStore,
-  type UsageStore,
-} from '@alfred/llm-provider';
+import { utcDay, type RateState, type RateStateStore, type UsageStore } from '@alfred/llm-provider';
 
-const KEY = 'alfred:llm:ratelimit';
-const FIELDS = [
-  'cooldownUntil',
-  'limitTokens',
-  'remainingTokens',
-  'tokensResetAt',
-  'limitRequests',
-  'remainingRequests',
-  'requestsResetAt',
-  'failures',
-] as const;
-// Take an estimate off the shared budget atomically, only where a budget is known.
-const SPEND = `
-if redis.call('HEXISTS', KEYS[1], 'remainingTokens') == 1 then redis.call('HINCRBY', KEYS[1], 'remainingTokens', -tonumber(ARGV[1])) end
-if redis.call('HEXISTS', KEYS[1], 'remainingRequests') == 1 then redis.call('HINCRBY', KEYS[1], 'remainingRequests', -1) end
+const KEY = 'alfred:llm:capacity';
+/** Long enough to carry a daily budget across a quiet day. */
+const STATE_TTL_MS = 48 * 3_600_000;
+// Write the new state only if nobody changed it since it was read.
+const SWAP = `
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 return 1`;
 
-function toState(h: Record<string, string>): RateLimitState {
-  const out: RateLimitState = {};
-  for (const f of FIELDS) if (h[f] !== undefined) out[f] = Number(h[f]);
-  return out;
-}
+const parse = (raw: string | null): RateState => (raw ? (JSON.parse(raw) as RateState) : {});
 
-/** The LLM provider's budget as last reported, shared by every worker through Redis (the queue's Redis). */
+/** One route's capacity, shared by every worker through Redis (the queue's Redis). */
 export class RedisRateStore implements RateStateStore {
   private readonly redis: Redis;
   constructor(
@@ -44,25 +27,21 @@ export class RedisRateStore implements RateStateStore {
     });
     this.redis.on('error', () => undefined); // the gate fails open; the queue reports Redis problems
   }
-  async read(): Promise<RateLimitState> {
-    return toState(await this.redis.hgetall(this.key));
+  async read(): Promise<RateState> {
+    return parse(await this.redis.get(this.key));
   }
-  async write(s: RateLimitState): Promise<void> {
-    const kv = Object.entries(s).flatMap(([k, v]) =>
-      v === undefined ? [] : [k, String(Math.round(v))],
-    );
-    if (!kv.length) return;
-    // keep the state at least as long as a cooldown in it
-    const ttl = Math.max(15 * 60_000, (s.cooldownUntil ?? 0) - Date.now() + 60_000);
-    await this.redis
-      .multi()
-      .hset(this.key, ...kv)
-      .pexpire(this.key, Math.round(ttl), 'NX')
-      .pexpire(this.key, Math.round(ttl), 'GT')
-      .exec();
-  }
-  async spend(tokens: number): Promise<void> {
-    await this.redis.eval(SPEND, 1, this.key, String(Math.max(0, Math.round(tokens))));
+  /** Compare-and-swap: concurrent workers cannot both book the same capacity. */
+  async update<T>(change: (s: RateState) => T): Promise<T> {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const raw = await this.redis.get(this.key);
+      const state = parse(raw);
+      const result = change(state);
+      const next = JSON.stringify(state);
+      if ((await this.redis.eval(SWAP, 1, this.key, raw ?? '', next, String(STATE_TTL_MS))) === 1)
+        return result;
+      await new Promise((r) => setTimeout(r, Math.random() * Math.min(attempt, 20)));
+    }
+    throw new Error('rate state is too contended');
   }
   async close() {
     await this.redis.quit().catch(() => undefined);
@@ -88,7 +67,7 @@ export interface RouteSnapshot {
   route: string;
   today: Record<string, number>;
   inFlight: number;
-  rate: RateLimitState;
+  rate: RateState;
 }
 
 /** Per-provider daily usage and allowance, shared by every worker and read by the diagnostics API. */
@@ -140,9 +119,9 @@ export class RedisUsageStore implements UsageStore {
         const [today, inFlight, rate] = await Promise.all([
           this.read(route, utcDay(now)),
           this.redis.zcount(`${this.prefix}:inflight:${route}`, now, '+inf'),
-          this.redis.hgetall(rateKey(route)),
+          this.redis.get(rateKey(route)),
         ]);
-        return { route, today, inFlight, rate: toState(rate) };
+        return { route, today, inFlight, rate: parse(rate) };
       }),
     );
   }

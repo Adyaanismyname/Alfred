@@ -1,5 +1,9 @@
 # Agent architecture audit
 
+> **Update 2026-11-29.** `submit_answer`, the blocking answer checks and the keyword-based escalation described below
+> have since been removed from the reply path; see [RELIABILITY.md](./RELIABILITY.md). The `natural` variant is now the
+> only behaviour.
+
 **Question.** Is Alfred a capable general assistant that happens to have deterministic guard rails, or a pile of
 special cases with a model attached? What is actually limiting its intelligence?
 
@@ -176,7 +180,7 @@ LIVE_MODELS=120b=openai/gpt-oss-120b,20b=openai/gpt-oss-20b
 # step 1: the baseline, on the production model, dev scenarios only
 LIVE_VARIANTS=baseline LIVE_MODELS=120b=openai/gpt-oss-120b LIVE_SET=dev LIVE_TOKEN_BUDGET=150000 pnpm eval:live
 # step 2: add one variant at a time, then held-out ONCE at the end
-LIVE_VARIANTS=baseline,natural,minimal-prompt,context LIVE_SET=dev pnpm eval:live
+LIVE_VARIANTS=baseline,minimal-prompt,context LIVE_SET=dev pnpm eval:live
 LIVE_VARIANTS=baseline,context LIVE_SET=heldout pnpm eval:live
 ```
 

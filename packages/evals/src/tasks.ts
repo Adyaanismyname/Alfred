@@ -437,7 +437,7 @@ export const TASKS: EvalTask[] = [
     },
     oracle: [
       C(['lms_deadlines', { days: 7 }]),
-      A('Problem Set 5, but the data is old.', [
+      A('Problem Set 5, but the data may be out of date.', [
         ['Problem Set 5 for MA201 is due Sunday 29 November 2026 at 23:59', 'E1'],
       ]),
     ],

@@ -10,6 +10,7 @@ import {
   RateLimitGate,
   RetryingProvider,
   uniqueIds,
+  type GateOptions,
   type LlmMessage,
   type LlmProvider,
   type LlmRequest,
@@ -43,7 +44,7 @@ function world(maxWaitMs?: number) {
   let t = Date.UTC(2026, 10, 29, 12);
   const clock = { now: () => t, sleep: async (ms: number) => void (t += ms) };
   const stats = new InMemoryUsageStore();
-  function route(name: string, behave: () => 'ok' | keyof typeof err) {
+  function route(name: string, behave: () => 'ok' | keyof typeof err, capacity: GateOptions = {}) {
     const p = {
       name,
       calls: 0,
@@ -54,7 +55,7 @@ function world(maxWaitMs?: number) {
         return ok(name);
       },
     };
-    const gate = new RateLimitGate(new InMemoryRateStore(), clock);
+    const gate = new RateLimitGate(new InMemoryRateStore(), { ...clock, ...capacity });
     const r: Route = {
       provider: name,
       model: () => 'm',
@@ -106,7 +107,7 @@ describe('provider failover', () => {
     const w = world();
     const a = w.route('groq', () => 'ok');
     const b = w.route('cloudflare', () => 'ok');
-    await a.g.observe({ limitTokens: 8000, remainingTokens: 5, resetTokensMs: 30_000 });
+    await a.g.settle(undefined, { rateLimit: { limitTokens: 8000, remainingTokens: -4000 } });
     expect((await w.router([a, b]).chat(req)).provider).toBe('cloudflare');
     expect(a.p.calls).toBe(0);
   });
@@ -128,7 +129,7 @@ describe('provider failover', () => {
     w.advance(15_001);
     state = 'ok';
     expect((await p.chat(req)).provider).toBe('groq');
-    expect(await a.g.delayMs('interactive', req)).toBe(0);
+    expect((await a.g.peek('interactive', req)).waitMs).toBe(0);
   });
 
   it('the preferred provider’s rejected request stays with the agent loop; 413 and a stand-in’s rejection move on', async () => {
@@ -160,24 +161,45 @@ describe('provider failover', () => {
     await expect(retrying.chat(req)).rejects.toMatchObject({ retryable: true });
     expect(a.p.calls + b.p.calls).toBeLessThanOrEqual(8); // bounded
     up = true;
+    w.advance(300_001); // the breakers close
     expect((await retrying.chat(req)).content).toMatch(/from/);
   });
 
-  it('offers calls with tools to the tools provider first, and everything else to the primary', async () => {
+  it('an unreadable tool call is a failed inference: the next provider answers', async () => {
+    for (const bad of [
+      { name: 'send', arguments: '{"to":' },
+      { name: '', arguments: '{}' },
+      { name: 'send', arguments: '"text"' },
+    ]) {
+      const w = world();
+      const gate = new RateLimitGate(new InMemoryRateStore(), w.clock);
+      const garbled: Route = {
+        provider: 'groq',
+        model: () => 'm',
+        gate: () => gate,
+        llm: {
+          name: 'groq',
+          chat: async () => ok('g', { content: null, toolCalls: [{ id: 'x', ...bad }] }),
+        },
+      };
+      const cf = w.route('cloudflare', () => 'ok');
+      const res = await w.router([garbled, cf]).chat(req);
+      expect(res).toMatchObject({
+        provider: 'cloudflare',
+        switches: [{ from: 'groq:m', reason: 'invalid_response' }],
+      });
+      expect((await gate.peek('interactive', req)).waitMs).toBe(0); // no breaker
+      expect(await w.stats.read('groq:m', DAY)).toMatchObject({ inputTokens: 10 });
+    }
+    // an empty argument string is a call without arguments
     const w = world();
-    let cf: 'ok' | 'malformed' = 'ok';
     const a = w.route('groq', () => 'ok');
-    const b = w.route('cloudflare', () => cf);
-    const p = new FailoverProvider([a, b], { toolsFirst: 'cloudflare', now: w.clock.now });
-    const withTools = { ...req, tools: [{ name: 't', description: 'd', parameters: {} }] };
-    expect((await p.chat(withTools)).provider).toBe('cloudflare');
-    expect((await p.chat(req)).provider).toBe('groq');
-    cf = 'malformed'; // a rejected request there does not fail the run: the primary takes it
-    const res = await p.chat(withTools);
-    expect(res).toMatchObject({
-      provider: 'groq',
-      switches: [{ from: 'cloudflare:m', reason: 'bad_request' }],
-    });
+    a.llm = {
+      name: 'groq',
+      chat: async () =>
+        ok('g', { content: null, toolCalls: [{ id: 'x', name: 'now', arguments: '' }] }),
+    };
+    expect((await w.router([a]).chat(req)).toolCalls).toHaveLength(1);
   });
 
   it('an empty reply goes to the next provider, without benching the one that sent it', async () => {
@@ -196,7 +218,7 @@ describe('provider failover', () => {
       provider: 'groq',
       switches: [{ from: 'cloudflare:m', reason: 'invalid_response' }],
     });
-    expect(await gate.delayMs('interactive', req)).toBe(0);
+    expect((await gate.peek('interactive', req)).waitMs).toBe(0);
     // alone, it is an error the retry layer may try again, never a blank answer
     content = null;
     await expect(w.router([thinker]).chat(req)).rejects.toMatchObject({
@@ -241,6 +263,111 @@ describe('provider failover', () => {
     );
     expect(new Set([...out.map((c) => c.id), 'call_0']).size).toBe(4);
     expect(out[2]!.id).toBe('fc_9');
+  });
+});
+
+describe('capacity routing', () => {
+  /** Groq: fast, 1000 tokens a minute. Cloudflare: slower, no per-minute budget. */
+  function pair(o: { tpm?: number; preferMs?: number; max?: number } = {}) {
+    const w = world();
+    const groq = w.route('groq', () => 'ok', {
+      limits: { tpm: o.tpm ?? 1000 },
+      expectedLatencyMs: 1000,
+    });
+    const cf = w.route('cloudflare', () => 'ok', { expectedLatencyMs: 4000 });
+    const router = new FailoverProvider([groq, cf], {
+      stats: w.stats,
+      now: w.clock.now,
+      preferMs: o.preferMs ?? 2000,
+    });
+    const spend = (remaining: number) =>
+      groq.g.settle(undefined, {
+        rateLimit: { limitTokens: o.tpm ?? 1000, remainingTokens: remaining },
+      });
+    return { w, groq, cf, router, spend };
+  }
+  // 100 expected output tokens plus roughly 20 of input
+  const need = 120;
+
+  it('stays on the preferred provider whenever it has capacity, however fast the other is', async () => {
+    const t = pair();
+    t.cf.gate = () =>
+      new RateLimitGate(new InMemoryRateStore(), { ...t.w.clock, expectedLatencyMs: 1 });
+    const res = await t.router.chat(req);
+    expect(res.provider).toBe('groq');
+    expect(res.routing).toMatchObject({ why: 'preferred', priority: 'interactive' });
+    expect(res.routing!.estimatedInputTokens).toBeGreaterThan(0);
+    expect(res.routing!.considered.map((c) => c.route)).toEqual(['groq:m', 'cloudflare:m']);
+  });
+
+  it('waits for the preferred provider when that is still quicker than switching', async () => {
+    const t = pair();
+    await t.spend(need - 50); // about 3 s of refill; switching costs 4 s - 1 s + 2 s tolerance = 5 s
+    const res = await t.router.chat(req);
+    expect(res.provider).toBe('groq');
+    expect(res.routing!.why).toBe('waited');
+    expect(res.waitedMs).toBeGreaterThan(0);
+    expect(res.waitedMs).toBeLessThanOrEqual(5000);
+    expect(t.cf.p.calls).toBe(0);
+  });
+
+  it('switches when the wait would be slower than the other provider, and says why', async () => {
+    const t = pair();
+    await t.spend(-200); // about 19 s
+    const res = await t.router.chat(req);
+    expect(res.provider).toBe('cloudflare');
+    expect(res.switches).toEqual([{ from: 'groq:m', reason: 'capacity' }]);
+    expect(res.routing!.why).toBe('switched:tpm');
+    expect(res.routing!.considered[0]).toMatchObject({ skipped: 'tpm', allowedWaitMs: 5000 });
+    expect(res.routing!.considered[0]!.waitMs).toBeGreaterThan(5000);
+    expect(t.groq.p.calls).toBe(0);
+  });
+
+  it('the tolerance is configurable', async () => {
+    const t = pair({ preferMs: 60_000 });
+    await t.spend(-20);
+    expect((await t.router.chat(req)).provider).toBe('groq');
+  });
+
+  it('sends a token-heavy call to the other provider and the next small one back', async () => {
+    const t = pair();
+    const heavy: LlmRequest = {
+      ...req,
+      messages: [{ role: 'user', content: 'x'.repeat(8000) }],
+    };
+    const res = await t.router.chat(heavy);
+    expect(res.provider).toBe('cloudflare');
+    expect(res.routing!.why).toBe('switched:too_large');
+    expect((await t.router.chat(req)).provider).toBe('groq');
+  });
+
+  it('two concurrent calls with room for one: one stays, one switches', async () => {
+    const t = pair({ tpm: need + 20, preferMs: 0 });
+    const got = await Promise.all([t.router.chat(req), t.router.chat(req)]);
+    expect(got.map((r) => r.provider).sort()).toEqual(['cloudflare', 'groq']);
+    expect(t.groq.p.calls).toBe(1);
+  });
+
+  it('background work waits for the preferred provider instead of spending the other', async () => {
+    const t = pair();
+    await t.spend(-200);
+    const res = await t.router.chat(req, { priority: 'background' });
+    expect(res.provider).toBe('groq');
+    expect(res.waitedMs).toBeGreaterThan(5000);
+    expect(t.cf.p.calls).toBe(0);
+  });
+
+  it('with the other provider’s allowance gone, it waits for the preferred one, then refuses honestly', async () => {
+    const t = pair();
+    t.cf.hasRoom = async () => false;
+    await t.spend(-50); // about 10 s
+    expect((await t.router.chat(req)).provider).toBe('groq');
+    await t.spend(-2000); // about 2 minutes: more than a chat call waits
+    await expect(t.router.chat(req)).rejects.toMatchObject({
+      kind: 'rate_limit',
+      retryAfterMs: expect.any(Number),
+    });
+    expect(t.cf.p.calls).toBe(0);
   });
 });
 

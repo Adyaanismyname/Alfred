@@ -17,7 +17,18 @@ const env = (over: Partial<LlmEnv> = {}): LlmEnv => ({
   LLM_PROVIDER_PRIMARY: 'groq',
   LLM_PROVIDER_FALLBACKS: 'cloudflare',
   LLM_FREE_ONLY: true,
+  LLM_ROUTING_MAX_WAIT_MS: 20_000,
+  LLM_ROUTING_BACKGROUND_MAX_WAIT_MS: 60_000,
+  LLM_ROUTING_PREFER_PRIMARY_MS: 2000,
+  LLM_ROUTING_EXPECTED_OUTPUT_TOKENS: 400,
+  GROQ_LIMIT_RPM: 30,
+  GROQ_LIMIT_RPD: 1000,
+  GROQ_LIMIT_TPM: 8000,
+  GROQ_LIMIT_TPD: 200_000,
+  GROQ_EXPECTED_LATENCY_MS: 1000,
+  CLOUDFLARE_EXPECTED_LATENCY_MS: 4000,
   CLOUDFLARE_ENABLED: true,
+  CLOUDFLARE_THINKING: 'default',
   CLOUDFLARE_ALLOW_PRIVATE_DATA: true,
   CLOUDFLARE_ACCOUNT_ID: 'abc',
   CLOUDFLARE_API_TOKEN: 't',
@@ -54,7 +65,7 @@ describe('provider configuration', () => {
     ).toEqual(['groq:g', 'cloudflare:cf-model', 'groq:s']);
   });
 
-  it('a tools provider needs no separate fallback entry, and still needs consent', async () => {
+  it('a leftover tools provider no longer goes first, stays a fallback, and still needs consent', async () => {
     const tools = { LLM_PROVIDER_FALLBACKS: '', LLM_PROVIDER_TOOLS: 'cloudflare' };
     expect(await names(env(tools))).toEqual(['groq:g', 'cloudflare:cf-model']);
     expect(await names(env({ ...tools, CLOUDFLARE_ALLOW_PRIVATE_DATA: false }))).toEqual([

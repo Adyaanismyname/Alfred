@@ -51,8 +51,11 @@ export interface TurnRecord {
   discoverySteps: number;
   /** Time spent waiting for rate limits and retries. */
   waitedMs: number;
-  /** Times the harness's own checks bounced the model's answer back (wasted calls; shows when checks fight the model). */
-  harnessRejections: number;
+  /** Calls and tokens by the provider that answered, and Cloudflare neurons charged. */
+  providers: Record<string, { calls: number; tokens: number }>;
+  neurons: number;
+  /** Shadow mode: what the old heuristic checks would have rejected this turn's reply for. */
+  checkerFlags: string[];
   turnMs: number;
   /** Who decided: the model, or the approval matcher (a yes/no answered a pending request). */
   decidedBy: 'model' | 'approval-matcher';
@@ -184,16 +187,9 @@ export class Stack {
       memories,
       timezone: TZ,
       persona: variant.prompt === 'legacy' ? CHAT_PERSONA_LEGACY : CHAT_PERSONA,
-      // The legacy text tells the model to call submit_answer; in natural mode that tool is not offered, so the
-      // instruction would make the model call a tool that does not exist. Drop only those lines.
-      styleNote:
-        variant.prompt === 'legacy'
-          ? CHAT_STYLE_LEGACY.split('\n')
-              .filter((l) => variant.answerMode === 'structured' || !/submit_answer/.test(l))
-              .join('\n')
-          : CHAT_STYLE,
+      styleNote: variant.prompt === 'legacy' ? CHAT_STYLE_LEGACY : CHAT_STYLE,
       architecture: {
-        answerMode: variant.answerMode,
+        shadowChecks: true,
         toolMode: variant.toolMode,
         recentActions: variant.recentActions,
         reasoningEffort: variant.reasoningEffort,
@@ -312,9 +308,20 @@ export class Stack {
       where: { type: 'agent.answer.checked', at: { gt: since } },
     });
     const run = await this.prisma.agentRun.findUniqueOrThrow({ where: { id: runId } });
+    const providers: TurnRecord['providers'] = {};
+    for (const u of usage) {
+      const p = (providers[u.provider] ??= { calls: 0, tokens: 0 });
+      p.calls++;
+      p.tokens += u.inputTokens + u.outputTokens;
+    }
     return {
       user: text,
       reply,
+      providers,
+      neurons: events.reduce(
+        (n, e) => n + ((e.data as { neurons?: number } | null)?.neurons ?? 0),
+        0,
+      ),
       runStatus: run.status,
       failure,
       toolCalls: calls.map((c) => ({
@@ -339,8 +346,9 @@ export class Stack {
         (n, e) => n + ((e.data as { waitedMs?: number } | null)?.waitedMs ?? 0),
         0,
       ),
-      harnessRejections: checks.filter((c) => (c.data as { ok?: boolean } | null)?.ok === false)
-        .length,
+      checkerFlags: checks.flatMap(
+        (c) => (c.data as { violations?: string[] } | null)?.violations ?? [],
+      ),
       turnMs: Date.now() - t0,
       decidedBy,
     };

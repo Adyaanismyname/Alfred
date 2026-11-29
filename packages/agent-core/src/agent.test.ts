@@ -127,7 +127,7 @@ describe('agent loop – basic flow', () => {
     ]);
     const { run, llm } = setup([{ text: 'x' }], { gw });
     await run();
-    const offered = llm.requests[0]!.tools!.map((t) => t.name).filter((n) => n !== 'submit_answer');
+    const offered = llm.requests[0]!.tools!.map((t) => t.name);
     expect(offered.sort()).toEqual(['demo_send_note', 'system_get_time']);
   });
 

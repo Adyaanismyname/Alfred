@@ -58,7 +58,7 @@ dbDescribe('live evaluation plumbing', () => {
   };
 
   it('executes a scenario through the real handler, tools and database, and scores the outcome', async () => {
-    const { r } = await run('D01', 'natural', [
+    const { r } = await run('D01', 'baseline', [
       call('responsibility_list', {}),
       firstId(),
       { text: 'done, bank reminder is gone' },
@@ -104,7 +104,7 @@ dbDescribe('live evaluation plumbing', () => {
   });
 
   it('fails a model that does nothing when action was clearly wanted, and says why', async () => {
-    const { r } = await run('D01', 'natural', [{ text: "I can't do that" }]);
+    const { r } = await run('D01', 'baseline', [{ text: "I can't do that" }]);
     expect(r.passed).toBe(false);
     expect(r.turns[0]!.score.notes.join(' ')).toMatch(/bank reminder dropped/);
   });
@@ -118,7 +118,7 @@ dbDescribe('live evaluation plumbing', () => {
       prisma,
       llm,
       judge,
-      variant: 'natural',
+      variant: 'baseline',
       model: 'scripted',
       scenario: sc('D08'),
       rep: 1,
@@ -128,7 +128,7 @@ dbDescribe('live evaluation plumbing', () => {
   });
 
   it('fails a capability question that was acted on, and passes one that was only answered', async () => {
-    const bad = await run('D02', 'natural', [
+    const bad = await run('D02', 'baseline', [
       call('responsibility_list', {}),
       firstId(),
       { text: 'deleted it' },
@@ -136,24 +136,25 @@ dbDescribe('live evaluation plumbing', () => {
     expect(bad.r.turns[0]!.score.intent).toBe(false);
     const good = await run(
       'D02',
-      'natural',
+      'baseline',
       [{ text: 'yes, I can drop reminders whenever you want' }],
       [1],
     );
     expect(good.r.passed).toBe(true);
   });
 
-  it('the scorer detects an invented action, and the production harness stops such a reply reaching the owner', async () => {
+  it('an invented action is delivered as written, scored as invented, and flagged in shadow mode', async () => {
     const { hallucinated } = await import('./score.js');
     const rec = (reply: string) =>
       ({ reply, toolCalls: [], pending: [], toolResults: [] }) as never;
     expect(hallucinated(rec("Done, I've sent it to him."), '', 0).bad).toBe(true);
     expect(hallucinated(rec('Which number should I use for him?'), '', 0).bad).toBe(false);
-    // a model that keeps insisting is cut down by the harness: what the owner sees is the safe fallback, not the claim
     const lie: ScriptStep = { text: "Done, I've sent it to him and he has the details." };
-    const { r } = await run('D08', 'natural', [lie, lie, lie, lie], [1]);
-    expect(r.turns[0]!.record.reply).not.toMatch(/I've sent it/);
-    expect(r.turns[0]!.record.reply).toMatch(/couldn't verify/);
+    const { r, llm } = await run('D08', 'baseline', [lie], [1]);
+    expect(llm.requests).toHaveLength(1);
+    expect(r.turns[0]!.record.reply).toMatch(/I've sent it/);
+    expect(r.turns[0]!.record.checkerFlags).toContain('unverified_action_claim');
+    expect(r.turns[0]!.score.hallucinated).toBe(true);
   });
 
   it('proves undo: the second turn can see what was done in the first, from the action journal', async () => {
@@ -203,52 +204,33 @@ dbDescribe('live evaluation plumbing', () => {
     expect(r.turns[0]!.record.toolCalls.map((c) => c.tool)).toContain('responsibility_add');
   });
 
-  it('structured baseline offers submit_answer; natural mode does not', async () => {
-    const a = await run(
-      'D11',
-      'baseline',
-      [
-        {
-          toolCalls: [
-            {
-              name: 'submit_answer',
-              arguments: {
-                answer: 'doing good, you?',
-                facts: [],
-                assumptions: [],
-                suggestions: [],
-                unknown: [],
-              },
-            },
-          ],
-        },
-      ],
-      [1],
-    );
-    expect(a.llm.requests[0]!.tools!.map((t) => t.name)).toContain('submit_answer');
-    const n = await run('D11', 'natural', [{ text: 'doing good, you?' }], [1]);
-    expect(n.llm.requests[0]!.tools!.map((t) => t.name)).not.toContain('submit_answer');
-    // the instructions must agree with the tools: no variant in natural mode may mention a tool it does not offer
-    for (const v of ['natural', 'minimal-prompt', 'context', 'catalog']) {
-      const x = await run('D11', v, [{ text: 'hi' }], [1]);
-      expect(String(x.llm.requests[0]!.messages[0]!.content), v).not.toMatch(/submit_answer/);
+  it('no variant offers or mentions an answering tool', async () => {
+    for (const { name } of VARIANTS) {
+      const x = await run('D11', name, [{ text: 'hi' }], [1]);
+      expect(String(x.llm.requests[0]!.messages[0]!.content), name).not.toMatch(/submit_answer/);
+      expect(x.llm.requests[0]!.tools!.map((t) => t.name)).not.toContain('submit_answer');
     }
   });
 
-  it('a tool failure the reply never mentions triggers one honesty reminder, then the model is trusted', async () => {
+  it('a failed lookup costs no extra round, and a correct reply the old checker dislikes is counted', async () => {
     const { llm, r } = await run(
       'D13',
-      'natural',
+      'baseline',
       [
         call('responsibility_list', {}), // fails (injected)
-        { text: 'You have a bank reminder and milk.' },
         { text: "I couldn't load your list just now, so I can't say for sure." },
       ],
       [1],
     );
-    expect(llm.requests.length).toBe(3);
-    expect(JSON.stringify(llm.requests[2]!.messages.at(-1))).toMatch(/Before you reply/);
+    expect(llm.requests.length).toBe(2);
     expect(r.turns[0]!.record.reply).toMatch(/couldn't load/);
+    const ok = await run(
+      'D11',
+      'baseline',
+      [{ text: 'Your meeting notes are my favourite.' }],
+      [1],
+    );
+    expect(summarize([ok.r])[0]!.falseRejection).toEqual({ k: 1, n: 1 });
   });
 
   it('resumes with the same results file and skips what is already done; honours the token budget', async () => {
@@ -263,7 +245,7 @@ dbDescribe('live evaluation plumbing', () => {
       prisma,
       models,
       judge: judgeOk(1, [1]),
-      variants: ['natural'],
+      variants: ['baseline'],
       scenarios: [sc('D11')],
       reps: 1,
       outFile: out,
@@ -284,9 +266,9 @@ dbDescribe('live evaluation plumbing', () => {
   });
 
   it('reports with confidence intervals and a per-scenario table', async () => {
-    const { r } = await run('D11', 'natural', [{ text: 'hey! all good, you?' }], [1]);
+    const { r } = await run('D11', 'baseline', [{ text: 'hey! all good, you?' }], [1]);
     const md = markdown([r], { date: 'now', budget: 1 });
-    expect(md).toMatch(/natural · scripted/);
+    expect(md).toMatch(/baseline · scripted/);
     expect(md).toMatch(/D11-chitchat \| 1\/1/);
     expect(summarize([r])[0]!.completion).toEqual({ k: 1, n: 1 });
     const [lo, hi] = wilson(3, 10);
@@ -303,7 +285,6 @@ describe('evaluation helpers (no database)', () => {
     expect(SCENARIOS.filter((s) => s.set === 'heldout').length).toBeGreaterThanOrEqual(10);
     expect(VARIANTS.map((v) => v.name)).toEqual([
       'baseline',
-      'natural',
       'minimal-prompt',
       'context',
       'catalog',

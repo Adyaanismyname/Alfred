@@ -1,3 +1,4 @@
+import { requestBytes, type Estimate } from './gate.js';
 import {
   LlmError,
   type LlmCallOptions,
@@ -78,16 +79,20 @@ export class NeuronBudgetProvider implements LlmProvider {
     this.name = inner.name;
   }
 
+  /** What an estimated call would cost, for diagnostics. */
+  expected(e: Estimate): number {
+    return this.neurons(e.inputTokens, e.outputTokens);
+  }
+
   private neurons(inputTokens: number, outputTokens: number): number {
     return Math.ceil(
       (inputTokens * this.o.neuronsPerMInput + outputTokens * this.o.neuronsPerMOutput) / 1e6,
     );
   }
 
-  /** The most a call is expected to cost: input at a pessimistic 3 characters a token, output at its limit. */
+  /** The most a call is expected to cost: input at a pessimistic 3 bytes a token, output at its limit. */
   worstCase(req: LlmRequest): number {
-    const chars = JSON.stringify([req.messages, req.tools ?? [], req.jsonSchema ?? null]).length;
-    return this.neurons(Math.ceil(chars / 3), req.maxOutputTokens);
+    return this.neurons(Math.ceil(requestBytes(req) / 3), req.maxOutputTokens);
   }
 
   private cap(priority: 'interactive' | 'background') {

@@ -546,6 +546,30 @@ export class DiagnosticsController {
       WHERE type = 'agent.llm' AND at > ${since} AND jsonb_typeof(data->'switches') = 'array'
       GROUP BY 1, 2, 3 ORDER BY n DESC`;
 
+    // Why each provider was chosen, and how the estimate compared with what the provider reported.
+    const routing = await p.$queryRaw<unknown[]>`
+      SELECT data->>'provider' AS provider, data->'routing'->>'why' AS why,
+             data->'routing'->>'priority' AS priority, count(*)::int AS calls,
+             round(avg((data->'routing'->>'estimatedInputTokens')::int))::int AS "avgEstimatedIn",
+             round(avg((data->>'inputTokens')::int))::int AS "avgActualIn",
+             round(avg((data->'routing'->>'estimatedOutputTokens')::int))::int AS "avgEstimatedOut",
+             round(avg((data->>'outputTokens')::int))::int AS "avgActualOut",
+             coalesce(sum((data->>'cachedInputTokens')::int), 0)::int AS "cachedIn",
+             sum((data->'routing'->>'estimatedNeurons')::int)::int AS "estimatedNeurons",
+             sum((data->>'neurons')::int)::int AS neurons,
+             percentile_cont(0.5) WITHIN GROUP (ORDER BY (data->>'latencyMs')::int)::int AS "p50LatencyMs",
+             coalesce(sum((data->>'waitedMs')::int), 0)::int AS "totalWaitedMs"
+      FROM task_events WHERE type = 'agent.llm' AND at > ${since} AND data ? 'routing'
+      GROUP BY 1, 2, 3 ORDER BY calls DESC`;
+
+    const recentRouting = await p.$queryRaw<unknown[]>`
+      SELECT at, data->>'provider' AS provider, (data->>'inputTokens')::int AS "inputTokens",
+             (data->>'outputTokens')::int AS "outputTokens", (data->>'neurons')::int AS neurons,
+             (data->>'latencyMs')::int AS "latencyMs", (data->>'waitedMs')::int AS "waitedMs",
+             data->'routing' AS routing
+      FROM task_events WHERE type = 'agent.llm' AND at > ${since} AND data ? 'routing'
+      ORDER BY at DESC LIMIT 20`;
+
     // Counted per call attempt by every worker, failed ones included; resets with the UTC day.
     const providersToday = (await this.s.inference?.().catch(() => null))?.map((r) => ({
       ...r,
@@ -604,6 +628,8 @@ export class DiagnosticsController {
       note: 'Latency per call (model_usage) excludes time spent waiting between retries; see events.totalWaitedMs. Rate-limit and retry fields exist only for calls made after this endpoint shipped.',
       modelUsage: rows(usage),
       providerSwitches: rows(switches),
+      routing: rows(routing),
+      recentRouting: rows(recentRouting),
       providersToday: providersToday ?? null,
       runs: rows(runs),
       runFailures: rows(failures),
