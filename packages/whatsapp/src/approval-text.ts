@@ -63,6 +63,18 @@ function describeEmail(a: ApprovalView, tz: string): string | undefined {
   }
   const from = typeof p.account === 'string' ? ` from ${p.account}` : '';
   const changed = typeof p.contentHash === 'string' && p.contentHash !== args.contentHash;
+  const files = (Array.isArray(p.attachments) ? p.attachments : []).flatMap((f) => {
+    const x = f as { filename?: unknown; size?: unknown };
+    if (typeof x.filename !== 'string') return [];
+    const kb = typeof x.size === 'number' ? Math.max(1, Math.round(x.size / 1024)) : null;
+    return [
+      kb === null
+        ? x.filename
+        : kb >= 1024
+          ? `${x.filename} (${(kb / 1024).toFixed(1)} MB)`
+          : `${x.filename} (${kb} KB)`,
+    ];
+  });
   return [
     `Want me to send this email${from}${when}?`,
     '',
@@ -70,6 +82,7 @@ function describeEmail(a: ApprovalView, tz: string): string | undefined {
     ...(list(p.cc).length ? [`Cc: ${list(p.cc).join(', ')}`] : []),
     ...(list(p.bcc).length ? [`Bcc: ${list(p.bcc).join(', ')}`] : []),
     `Subject: ${p.subject || '(no subject)'}`,
+    ...(files.length ? [`Attached: ${files.join(', ')}`] : []),
     '',
     clip(p.body, 1500),
     '',

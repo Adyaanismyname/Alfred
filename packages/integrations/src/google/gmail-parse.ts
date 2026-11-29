@@ -234,7 +234,19 @@ export interface DraftContent {
   subject: string;
   body: string;
   threadId?: string | null;
+  /** Attached files as Gmail stores them. Part of what the owner approves. */
+  attachments?: Array<{ filename: string; mimeType: string; size: number }>;
 }
+
+/** A file to attach to a new draft. */
+export interface OutgoingFile {
+  filename: string;
+  mimeType: string;
+  data: Uint8Array;
+}
+
+/** Gmail's limit for everything attached to one email. */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 const normBody = (b: string) =>
   b
@@ -255,6 +267,13 @@ export function draftHash(d: DraftContent): string {
     subject: d.subject.trim(),
     body: normBody(d.body),
     threadId: d.threadId ?? null,
+    // only when present, so the hash of a draft without files (an approved, scheduled one) never changes
+    // shortcut: files are bound by name, type and size, not content; hash the bytes if a same-size swap matters.
+    ...(d.attachments?.length
+      ? {
+          attachments: d.attachments.map((a) => [a.filename, a.mimeType.toLowerCase(), a.size]),
+        }
+      : {}),
   });
   return createHash('sha256').update(canonical).digest('hex');
 }
@@ -269,6 +288,11 @@ export function parseDraftContent(m: RawMessage): DraftContent {
     subject: decodeHeader(header(p, 'Subject') ?? ''),
     body: extractText(p),
     threadId: m.threadId,
+    attachments: attachmentsOf(p).map(({ filename, mimeType, size }) => ({
+      filename,
+      mimeType,
+      size,
+    })),
   };
 }
 
@@ -286,9 +310,29 @@ function assertNoLineBreaks(name: string, v: string) {
 const encodeSubject = (s: string) =>
   /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`;
 
-/** RFC 5322 plain-text message as the base64url string Gmail's drafts API expects. */
+/** `filename="..."`, or the RFC 2231 form for names that are not plain ASCII. */
+function fileParam(key: 'name' | 'filename', name: string): string {
+  const clean = name.replace(/[\r\n"\\]+/g, '_');
+  return /^[\x20-\x7e]*$/.test(clean)
+    ? `${key}="${clean}"`
+    : `${key}*=UTF-8''${encodeURIComponent(clean).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+}
+
+const b64lines = (data: Uint8Array) =>
+  Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    .toString('base64')
+    .replace(/(.{76})/g, '$1\r\n');
+
+/**
+ * RFC 5322 message as the base64url string Gmail's drafts API expects: plain text, or multipart/mixed with the
+ * given files attached.
+ */
 export function buildRaw(
-  m: DraftContent & { inReplyTo?: string | null; references?: string | null },
+  m: DraftContent & {
+    inReplyTo?: string | null;
+    references?: string | null;
+    files?: OutgoingFile[];
+  },
 ): string {
   const to = m.to.map(assertAddress);
   const cc = m.cc.map(assertAddress);
@@ -312,11 +356,36 @@ export function buildRaw(
     ...(m.inReplyTo ? [`In-Reply-To: ${m.inReplyTo}`] : []),
     ...(m.references ? [`References: ${m.references}`] : []),
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64',
   ];
-  const b64 = Buffer.from(m.body.replace(/\r?\n/g, '\r\n'), 'utf8')
-    .toString('base64')
-    .replace(/(.{76})/g, '$1\r\n');
-  return Buffer.from(headers.join('\r\n') + '\r\n\r\n' + b64, 'utf8').toString('base64url');
+  const text = b64lines(Buffer.from(m.body.replace(/\r?\n/g, '\r\n'), 'utf8'));
+  const textHead = 'Content-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64';
+  const files = m.files ?? [];
+  if (!files.length)
+    return Buffer.from(`${headers.join('\r\n')}\r\n${textHead}\r\n\r\n${text}`, 'utf8').toString(
+      'base64url',
+    );
+  if (files.length > 10) throw new Error('too many attachments (max 10)');
+  if (files.reduce((n, f) => n + f.data.byteLength, 0) > MAX_ATTACHMENT_BYTES)
+    throw new Error('attachments are over Gmail’s 25 MB limit');
+  const boundary = `alfred-${createHash('sha256').update(text).digest('hex').slice(0, 24)}`;
+  const parts = [
+    `${textHead}\r\n\r\n${text}`,
+    ...files.map((f) => {
+      const mime = /^[\w.+-]+\/[\w.+-]+$/.test(f.mimeType)
+        ? f.mimeType
+        : 'application/octet-stream';
+      return [
+        `Content-Type: ${mime}; ${fileParam('name', f.filename)}`,
+        `Content-Disposition: attachment; ${fileParam('filename', f.filename)}`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        b64lines(f.data),
+      ].join('\r\n');
+    }),
+  ];
+  const body = parts.map((p) => `--${boundary}\r\n${p}\r\n`).join('') + `--${boundary}--\r\n`;
+  return Buffer.from(
+    `${headers.join('\r\n')}\r\nContent-Type: multipart/mixed; boundary="${boundary}"\r\n\r\n${body}`,
+    'utf8',
+  ).toString('base64url');
 }
