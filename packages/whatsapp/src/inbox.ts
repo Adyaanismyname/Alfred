@@ -26,7 +26,7 @@ import type { InboundMessage, WhatsAppTransport } from './types.js';
 export interface InboxOptions {
   auth: AuthConfig;
   channel?: string;
-  /** Wait this long after the last message before acting, so "send Bob the file" + "the blue one" is one request. */
+  /** Optional wait after the last message, so "send Bob the file" + "the blue one" is one request. Default none. */
   quietMs?: number;
   /** ...but never longer than this after the first message of a burst. */
   maxWaitMs?: number;
@@ -318,7 +318,7 @@ export class Inbox {
       },
     });
     const received = rows.map((r) => r.receivedAt.getTime());
-    const quiet = now - Math.max(...received) >= (this.o.quietMs ?? 2000);
+    const quiet = now - Math.max(...received) >= (this.o.quietMs ?? 0);
     const waitedTooLong = now - Math.min(...received) >= (this.o.maxWaitMs ?? 20_000);
     const full = rows.length >= (this.o.maxBatch ?? 12);
     if (!((quiet && processing === 0) || waitedTooLong || full)) return 0;
@@ -519,7 +519,7 @@ export class Inbox {
     const buffered = await at('BUFFERED', {}, this.o.maxWaitMs ?? 20_000);
     // +50 ms: a margin for DB/process clock skew. A quiet period already over waits for the message in progress,
     // which wakes the inbox when it is done.
-    const quietAt = buffered ? buffered.max + (this.o.quietMs ?? 2000) + 50 : undefined;
+    const quietAt = buffered ? buffered.max + (this.o.quietMs ?? 0) + 50 : undefined;
     const stuck = await at('RECEIVED', {}, 180_000);
     const orphan = await at('DISPATCHED', { runId: null }, 120_000);
     return earliest(

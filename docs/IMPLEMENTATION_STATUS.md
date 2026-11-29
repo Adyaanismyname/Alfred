@@ -17,6 +17,16 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
 
+## Catalog mode: load tools without asking (2026-11-29)
+
+🟡 **Wording change only; the model's behaviour has not been measured (`pnpm eval:live`, no Gmail scenario yet).**
+Seen live: "send it" got a question about loading the email tool instead of the approval prompt.
+
+## Shorter delays (2026-11-29)
+
+🟡 **Tested with the fake transport only.** `WHATSAPP_QUIET_MS` now defaults to 0. Between two sends there is still a
+pause of 1 to 1.5 s (was 1.5 to 2.3 s), and the 20-a-minute cap stays. Trade-offs in [EVENTS.md](./EVENTS.md).
+
 ## Replies stay on the latest message (2026-11-29)
 
 🟡 **Built and tested with fakes and real Postgres; not yet observed on the live assistant.** Fixes late and

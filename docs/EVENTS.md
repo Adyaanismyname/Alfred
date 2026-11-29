@@ -95,23 +95,17 @@ kicks the WhatsApp outbox directly.
 | Two dispatchers on the same backlog                                                       | every notification and outbox event delivered exactly once (`SKIP LOCKED`)                              |
 | A worker dies mid-task                                                                    | another worker requeues it at startup, or when the heartbeat goes stale (its timer, not the minute)     |
 
-## The 2-second typing pause (`WHATSAPP_QUIET_MS`)
+## No pause before acting (`WHATSAPP_QUIET_MS`)
 
-It is not redundant. It does two jobs:
+Alfred acts on a message as soon as it is stored (the default is 0). Two consequences:
 
-- **Batching.** "hey" / "can you" / "move the bank thing to friday", sent seconds apart, become one request. Without
-  the pause, the first message would get its own reply and its own model calls, and the real request would queue
-  behind it as a second run.
-- **Approval safety.** "yes" followed quickly by "wait no" is one batch, which is not a bare yes, so it fails closed.
-  Without the pause, "yes" alone would approve before "wait no" arrives.
+- **No batching.** "hey" / "can you" / "move the bank thing to friday", sent seconds apart, become separate requests,
+  each with its own reply and model calls. Messages that arrive while a voice note is still being transcribed are
+  still merged.
+- **Approvals are immediate.** A bare "yes" approves at once; a "wait no" sent afterwards cannot take it back.
 
-It is also now the largest fixed delay Alfred adds: about 2 s, against roughly 100 ms for everything else in the
-harness. Whether 2 s is right depends on how you actually type. `GET /v1/diagnostics/latency` reports
-`messageGaps.within1s/within2s/within4s` and `whatsappReplies.repliesFromBursts` from real traffic. If bursts are
-rare, lower it (e.g. 1200). If many land between 2 and 4 s, raise it.
-
-A better long-term replacement is event-driven: WhatsApp "typing…" presence through WAHA (`presence.update`). Alfred
-would wait only while you are actually typing. That needs a check against real WhatsApp before it ships.
+Setting `WHATSAPP_QUIET_MS` (for example 2000) restores both: Alfred then waits for that much silence, at most 20 s.
+`GET /v1/diagnostics/latency` reports `messageGaps` and `whatsappReplies.repliesFromBursts` from real traffic.
 
 ## Verify on production (real WhatsApp, real Groq)
 
