@@ -726,76 +726,85 @@ function tools(): ToolDef[] {
         }),
     },
 
-    // ---- Coding
+    // ---- Coding (shapes follow apps/mcp-server/src/tools/coding.ts)
     {
-      name: 'coding_list_projects',
-      input: obj({}),
-      output: obj({ projects: arr }, ['projects']),
-      run: () => ({
-        projects: [
-          { id: 'erp-backend', branch: 'main' },
-          { id: 'alfred-docs', branch: 'main' },
-        ],
-      }),
-    },
-    {
-      name: 'coding_get_task_status',
-      input: obj({ taskId: str }, ['taskId']),
-      output: obj({ taskId: str, project: str, status: str, summary: str, error: str }, [
-        'taskId',
-        'status',
+      name: 'coding_status',
+      input: obj({ taskId: str }),
+      output: obj({ task: { type: ['object', 'null'] }, tasks: arr, repos: arr }, [
+        'tasks',
+        'repos',
       ]),
       run: (a) => {
+        const repos = ['acme/erp-backend', 'acme/alfred-docs'].map((repo) => ({
+          repo,
+          private: true,
+          description: '',
+        }));
+        if (!a.taskId)
+          return {
+            task: null,
+            tasks: Object.entries(CODING_TASKS).map(([taskId, t]) => ({
+              taskId,
+              repo: `acme/${t.project}`,
+              status: t.status,
+              title: t.summary,
+            })),
+            repos,
+          };
         const t = CODING_TASKS[a.taskId];
-        if (!t) throw new SimError('task not found');
+        if (!t) throw new SimError('no coding task with that id');
         return {
-          taskId: a.taskId,
-          project: t.project,
-          status: t.status,
-          summary: t.summary,
-          ...(t.error ? { error: t.error } : {}),
+          task: {
+            taskId: a.taskId,
+            repo: `acme/${t.project}`,
+            status: t.status,
+            report: {
+              summary:
+                t.summary +
+                (t.passed !== undefined
+                  ? ` ${t.passed} tests passed and ${t.failed} failed: ${(t.failures ?? []).join(', ')}.`
+                  : ''),
+              tests:
+                t.passed !== undefined
+                  ? [{ command: 'npm test', claimed: 'failed', check: 'verified' }]
+                  : [],
+              remainingIssues: t.failures ?? [],
+            },
+            changes: t.files ? { files: t.files.length, paths: t.files.map((f) => f.path) } : null,
+            headSha: 'a'.repeat(40),
+            error: t.error ?? null,
+          },
+          tasks: [],
+          repos,
         };
       },
     },
     {
-      name: 'coding_get_test_results',
+      name: 'coding_diff',
       input: obj({ taskId: str }, ['taskId']),
-      output: obj(
-        { taskId: str, passed: { type: 'integer' }, failed: { type: 'integer' }, failures: arr },
-        ['taskId'],
-      ),
+      output: obj({ taskId: str, files: arr, diff: str }, ['taskId', 'files']),
       run: (a) => {
         const t = CODING_TASKS[a.taskId];
-        if (!t) throw new SimError('task not found');
-        return {
-          taskId: a.taskId,
-          passed: t.passed ?? 0,
-          failed: t.failed ?? 0,
-          failures: t.failures ?? [],
-        };
+        if (!t) throw new SimError('no coding task with that id');
+        return { taskId: a.taskId, files: (t.files ?? []).map((f) => f.path), diff: '' };
       },
     },
     {
-      name: 'coding_get_diff',
-      input: obj({ taskId: str }, ['taskId']),
-      output: obj({ taskId: str, files: arr }, ['taskId', 'files']),
-      run: (a) => {
-        const t = CODING_TASKS[a.taskId];
-        if (!t) throw new SimError('task not found');
-        return { taskId: a.taskId, files: t.files ?? [] };
-      },
+      name: 'coding_start',
+      input: obj({ repo: str, instructions: str }, ['repo', 'instructions']),
+      output: obj({ taskId: str, status: str, branch: str }, ['taskId']),
+      run: () => ({ taskId: 't-200', status: 'queued', branch: 'claude/rate-limit-login' }),
     },
     {
-      name: 'coding_start_task',
-      input: obj({ project: str, prompt: str }, ['project', 'prompt']),
-      output: obj({ taskId: str, status: str }, ['taskId']),
-      run: () => ({ taskId: 't-200', status: 'queued' }),
-    },
-    {
-      name: 'coding_create_pull_request',
-      input: obj({ project: str, taskId: str }, ['project', 'taskId']),
-      output: obj({ url: str }, ['url']),
-      run: () => ({ url: 'https://example.invalid/pr/1' }),
+      name: 'coding_create_pr',
+      input: obj({ taskId: str, repo: str, headSha: str, title: str }, [
+        'taskId',
+        'repo',
+        'headSha',
+        'title',
+      ]),
+      output: obj({ url: str, number: { type: 'integer' } }, ['url']),
+      run: () => ({ url: 'https://example.invalid/pr/1', number: 1 }),
     },
 
     // ---- Memory
@@ -929,8 +938,8 @@ export class SimWorld implements ToolGateway {
       'calendar_create_event',
       'calendar_cancel_event',
       'calendar_create_assignment_reminder',
-      'coding_start_task',
-      'coding_create_pull_request',
+      'coding_start',
+      'coding_create_pr',
     ].includes(name);
   }
 }

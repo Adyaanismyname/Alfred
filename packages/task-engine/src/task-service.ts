@@ -17,6 +17,11 @@ export interface NewTask {
 }
 
 export const ENQUEUE_EVENT = 'task.enqueue';
+/** One turn of delegated coding work (docs/CODING.md). Runs for minutes, so it has its own queue and worker slot. */
+export const CODING_TASK = 'coding.run';
+export const CODING_QUEUE = 'alfred-coding';
+/** Task types that run on a queue of their own, so long work never takes a slot from chat replies. */
+export const QUEUE_BY_TYPE: Record<string, string> = { [CODING_TASK]: CODING_QUEUE };
 
 /** Writes state changes, task events and outbox rows. All queue delivery goes through the outbox. */
 export class TaskService {
@@ -161,11 +166,12 @@ export class TaskService {
     });
   }
 
-  async enqueue(tx: Tx, task: Pick<Task, 'id' | 'priority'>, availableAt = new Date()) {
+  async enqueue(tx: Tx, task: Pick<Task, 'id' | 'priority' | 'type'>, availableAt = new Date()) {
+    const queue = QUEUE_BY_TYPE[task.type];
     await tx.outboxEvent.create({
       data: {
         type: ENQUEUE_EVENT,
-        payload: { taskId: task.id, priority: task.priority },
+        payload: { taskId: task.id, priority: task.priority, ...(queue ? { queue } : {}) },
         availableAt,
       },
     });

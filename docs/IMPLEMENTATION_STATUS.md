@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: document retrieval and WhatsApp file delivery (2026-12-01). Update this file at the end of every milestone._
+_Last updated: Claude Code coding agent (2026-12-02). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -12,10 +12,53 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 2   | Persistence and background execution                    | **Done**, gaps listed below                                    |
 | 3   | **WhatsApp** as the only interface (no dashboard, ever) | 🟡 **built, never run on real WhatsApp**                       |
 | 4   | Gmail, Calendar, LMS integrations                       | 🟡 Gmail + LMS + file delivery built (fakes only); Calendar ⬜ |
-| 5   | Claude coding subsystem + sandboxing                    | ⬜                                                             |
+| 5   | Claude coding subsystem + sandboxing                    | 🟡 built, scripted Claude only (docs/CODING.md)                |
 | 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4    |
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
+
+## Claude Code as a delegated coding agent (2026-12-02; see [CODING.md](./CODING.md))
+
+🟡 **Tested with a scripted stand-in for Claude Code (real git, Postgres, Redis, MCP, HTTP) and a fake GitHub API. Not
+run with a real Claude credential, a real GitHub token or a real Alfred model.**
+
+- **Runner.** New `apps/coding-runner`, compose profile `coding`.
+  - Runs Claude Code through the Agent SDK (`@anthropic-ai/claude-agent-sdk@0.3.332`, which bundles the linux-arm64
+    binary), one git worktree per task.
+  - Hardened container: non-root, read-only root, its own networks, configurable memory/CPU/disk. No Alfred secrets, no
+    database, no Docker socket, no push credential.
+  - NDJSON stream per turn; a disconnect stops Claude.
+- **Queue and handler.**
+  - Turns run as `coding.run` tasks on their own BullMQ queue (`alfred-coding`, `CODING_CONCURRENCY`=1). The outbox
+    routes by type, so chat replies never wait behind a turn.
+  - Handler: `apps/agent-worker/src/coding.ts`. Follow-ups sent mid-turn run next in the same session.
+  - A worker restart mid-turn leaves the task `interrupted`, never re-run unasked.
+  - Each turn ends with one WhatsApp notice built from the execution record: changes, and test claims checked against
+    the Bash commands that really ran.
+- **Tools.** `coding_start`, `coding_status`, `coding_message`, `coding_cancel`, `coding_diff`, `coding_create_pr`
+  (approval bound to `headSha`, verified by `coding_verify_pr`).
+  - They replace the M5 placeholder policies; the eval world and its 7 coding tasks were moved over, and the oracle is
+    still at 100%.
+  - Pull requests are published by mcp-server through the GitHub REST API (`CODING_GITHUB_TOKEN`). They are idempotent
+    after an unknown outcome.
+- **Data.** `coding_tasks` table (migration `20261202100000_coding_tasks`). MCP handlers now receive the call's
+  idempotency key (`coding_start` dedupes on it).
+- **Auth.** An API key is the default. A subscription token (`claude setup-token`) needs
+  `CODING_ACCEPT_SUBSCRIPTION_TERMS=true`, because Anthropic's terms point Agent-SDK programs to API keys (quotes in
+  CODING.md).
+- **Tests:** 12 new (560 total, all passing with Postgres and Redis).
+  - Runner (6), end to end (5), queue isolation (1).
+  - Measured chat-task latency while a coding turn holds its slot: p95 65 ms, vs 152 ms idle (noise).
+- **Real binary, no credential.** The real SDK and linux-arm64 Claude Code binary ran in a hardened arm64 container
+  with no network and no credential. A sign-in failure is reported as `auth`; this found that the SDK throws after an
+  error result, which is now handled.
+- **Not verified:**
+  - the full image build (the in-Docker download was too slow here)
+  - a real Claude turn and its cost figures
+  - `is_error` for failing commands
+  - real GitHub publishing
+  - Claude Code's real memory use on the VPS
+  - model behaviour (`pnpm eval:live` has no coding scenario)
 
 ## Document retrieval and WhatsApp file delivery (2026-12-01)
 

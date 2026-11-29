@@ -4,6 +4,7 @@ import { calculate, CalcError, dateMath, DateMathError, isValidTimezone } from '
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
 import { registerAssistantTools, type AssistantToolDeps } from './assistant.js';
 import { registerCliTools, type CliToolDeps } from './cli.js';
+import { registerCodingTools, type CodingToolDeps } from './coding.js';
 import { registerGmailTools, type GmailToolDeps } from './gmail.js';
 import { registerLmsTools, type LmsToolDeps } from './lms.js';
 import { registerMemoryTools, type MemoryToolDeps } from './memory.js';
@@ -36,6 +37,8 @@ export function registerTools(
     lms?: LmsToolDeps;
     /** Command-line programs through the isolated runner (CLI_ENABLED). */
     cli?: CliToolDeps;
+    /** Delegated coding tasks through the isolated coding-runner (CODING_ENABLED). */
+    coding?: CodingToolDeps;
     /** Register the demo stubs. Default true so tests keep working; production sets it from ENABLE_DEMO_TOOLS. */
     demoTools?: boolean;
   },
@@ -172,4 +175,5 @@ export function registerTools(
   if (opts.gmail) registerGmailTools(server, deps, opts.gmail);
   if (opts.lms) registerLmsTools(server, deps, opts.lms);
   if (opts.cli) registerCliTools(server, deps, opts.cli);
+  if (opts.coding) registerCodingTools(server, deps, opts.coding);
 }

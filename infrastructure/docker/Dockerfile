@@ -54,3 +54,17 @@ FROM runtime AS cli-runtime
 COPY --from=gh /usr/local/bin/gh /usr/local/bin/gh
 # gh is a Go binary: it verifies TLS against the system CA store, which the slim Node image lacks (Node bundles its own).
 COPY --from=gh /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
+# ---- coding-runtime: the coding-runner app plus what Claude Code needs to work on a repository (docs/CODING.md).
+# Claude Code itself is the native binary in the Agent SDK's per-platform package (linux-arm64 / linux-x64), which
+# pnpm installs for the architecture being built. git, gh (a read-only token at most) and pnpm for running tests.
+FROM runtime AS coding-runtime
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* \
+ && npm install -g pnpm@12.23.0 \
+ && mkdir -p /work && chown node:node /work
+COPY --from=gh /usr/local/bin/gh /usr/local/bin/gh
+USER node
+ENV HOME=/work/home CODING_WORKDIR=/work

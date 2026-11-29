@@ -13,6 +13,7 @@
     { "path": "../../packages/observability" },
     { "path": "../../packages/permissions" },
     { "path": "../../packages/scheduler" },
+    { "path": "../../packages/task-engine" },
     { "path": "../../packages/toolkit" }
   ]
 }

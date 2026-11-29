@@ -92,7 +92,51 @@ function describeEmail(a: ApprovalView, tz: string): string | undefined {
   ].join('\n');
 }
 
+/** A pull request shows what will be published (from coding_status), not a task id and a commit hash. */
+function describePullRequest(a: ApprovalView): string | undefined {
+  const args = (a.args ?? {}) as Record<string, unknown>;
+  const t = ((a.preview ?? {}) as { task?: Record<string, unknown> | null }).task;
+  if (!t || typeof args.title !== 'string' || typeof args.repo !== 'string') return undefined;
+  const ch = t.changes as {
+    files?: number;
+    insertions?: number;
+    deletions?: number;
+    paths?: string[];
+  } | null;
+  const tests = (
+    (t.report as { tests?: Array<{ command: string; claimed: string; check: string }> } | null)
+      ?.tests ?? []
+  ).slice(0, 3);
+  return [
+    `Want me to push Claude's work to ${args.repo} and open a pull request?`,
+    '',
+    `Title: ${clip(args.title, 200)}`,
+    `Branch: ${String(t.branch)} → ${typeof t.base === 'string' ? t.base : 'the default branch'}`,
+    ch?.files
+      ? `Changes: ${ch.files} file${ch.files === 1 ? '' : 's'} (+${ch.insertions ?? 0} −${ch.deletions ?? 0}): ${clip((ch.paths ?? []).join(', '), 300)}`
+      : 'Changes: none recorded',
+    ...(tests.length
+      ? [
+          `Tests: ${tests
+            .map(
+              (x) =>
+                `${clip(x.command, 60)} ${x.claimed}${x.check === 'verified' ? ' (checked)' : ' (not checked)'}`,
+            )
+            .join('; ')}`,
+        ]
+      : []),
+    '',
+    t.headSha !== args.headSha
+      ? 'Heads up: Claude changed the work after this was prepared, so it would be refused. Say no and ask me again.'
+      : 'Say yes to push it and open the PR, or no to leave it.',
+  ].join('\n');
+}
+
 export function describeApproval(a: ApprovalView, now = new Date(), tz = 'UTC'): string {
+  if (a.tool === 'coding_create_pr') {
+    const pr = describePullRequest(a);
+    if (pr) return pr;
+  }
   if (a.tool === 'gmail_send_draft' || a.tool === 'gmail_schedule_draft') {
     const email = describeEmail(a, tz);
     if (email) return email;

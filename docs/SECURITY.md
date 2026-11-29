@@ -42,7 +42,7 @@ approval payloads; they are shown in full.
 | WhatsApp                                                               | your messages, voice notes, images, documents and Alfred's replies, through WAHA or Baileys (unofficial; see WHATSAPP.md)           | always                 |
 | Groq (voice, images)                                                   | voice notes (audio) for transcription, images for description, text to speak; only when you send them / enable voice replies        | when used              |
 | Cloudflare Workers AI (only with `CLOUDFLARE_ALLOW_PRIVATE_DATA=true`) | the same as the Groq LLM row                                                                                                        | calls Groq cannot take |
-| Anthropic (M5)                                                         | the coding task prompt, repository contents Claude reads                                                                            | coding tasks only      |
+| Anthropic (coding-runner, docs/CODING.md)                              | your coding instructions, repository contents and command output Claude reads                                                       | coding tasks only      |
 | Google (Gmail)                                                         | OAuth/auth requests; Gmail API calls the tools make                                                                                 | when used              |
 | NUST LMS (Moodle)                                                      | your LMS username/password (once, to `/login/token.php`) or token; read-only web-service calls; nothing about you is uploaded       | sync + LMS tools       |
 
@@ -57,9 +57,10 @@ the agent fetched them for the current task.
 - Approval grants are HMAC with a secret shared by backend and MCP server. Anyone with that
   secret can mint grants. Keep `.env` mode 600; treat the VPS as the trust root.
 - The agent does not validate tool arguments against JSON Schema itself; the MCP server does.
-- Coding/browser sandboxes (M5/M8) are not built. When they are, ordinary containers are **not** a
-  VM-grade boundary; the plan is unprivileged containers, no Docker socket, egress filtering,
-  and an allowlisted environment. The residual risk (kernel/container escape) will be documented there.
+- The coding runner (docs/CODING.md) is an unprivileged, read-only container with no Docker socket and an
+  allowlisted environment. Ordinary containers are **not** a VM-grade boundary, and its egress is **not** filtered.
+  Claude can read its own Claude credential and the optional read-only GitHub token. The write token stays in
+  mcp-server. The browser sandbox (M8) is not built.
 - nginx rate limiting is per IP; behind a CDN you must configure real-IP handling.
 - TLS issuance script (`issue-cert.sh`) is written but **not run against a real domain**.
 

@@ -41,6 +41,8 @@ export class OutboxDispatcher {
     private readonly prisma: PrismaClient,
     private readonly queue: Pick<Queue, 'add'>,
     private readonly o: {
+      /** Further queues by name (see QUEUE_BY_TYPE). A row for a queue not given here goes to `queue`. */
+      queues?: Record<string, Pick<Queue, 'add'>>;
       batch?: number;
       addTimeoutMs?: number;
       log?: Logger;
@@ -54,7 +56,7 @@ export class OutboxDispatcher {
         Array<{
           id: string;
           type: string;
-          payload: { taskId: string; priority?: number };
+          payload: { taskId: string; priority?: number; queue?: string };
           attempts: number;
         }>
       >`
@@ -68,7 +70,7 @@ export class OutboxDispatcher {
           if (r.type !== ENQUEUE_EVENT) throw new Error(`unknown outbox event type ${r.type}`);
           // A dead Redis can make `add` hang; never sit on row locks waiting for it.
           await withTimeout(
-            this.queue.add(
+            (this.o.queues?.[r.payload.queue ?? ''] ?? this.queue).add(
               'task',
               { taskId: r.payload.taskId },
               {

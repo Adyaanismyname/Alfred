@@ -5,6 +5,7 @@ import {
   approvalEnv,
   baseEnv,
   cloudflareEnv,
+  codingEnv,
   databaseEnv,
   groqEnv,
   limitsFromEnv,
@@ -24,6 +25,7 @@ import {
   wakeable,
 } from '@alfred/database';
 import { NotificationService } from '@alfred/integrations';
+import { HttpCodingRunner } from '@alfred/integrations/coding';
 import { AcademicScheduler, Scheduler } from '@alfred/scheduler';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
@@ -32,6 +34,8 @@ import { DefaultPermissionEngine, defaultRegistry } from '@alfred/permissions';
 import {
   AGENT_RUN_TASK,
   ApprovalService,
+  CODING_QUEUE,
+  CODING_TASK,
   CHAT_PERSONA,
   CHAT_STYLE,
   createAgentRunHandler,
@@ -48,6 +52,7 @@ import {
   TaskService,
 } from '@alfred/task-engine';
 import { z } from 'zod';
+import { createCodingHandler } from './coding.js';
 import { buildLlm } from './llm.js';
 import { createLmsSyncHandler, LMS_SYNC_TASK } from './lms.js';
 
@@ -70,6 +75,7 @@ const env = parseEnv(
       GROQ_PROBE_TOOLS: z.enum(['true', 'false']).default('false'),
     }),
 );
+const coding = parseEnv(codingEnv);
 const log = createLogger({ service: 'agent-worker', level: env.LOG_LEVEL });
 const workerId = `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -135,13 +141,39 @@ async function main() {
       log,
     }),
     ...(env.LMS_ENABLED ? { [LMS_SYNC_TASK]: createLmsSyncHandler(tools) } : {}),
+    // Delegated coding (docs/CODING.md): turns run in the isolated coding-runner; this process only records them.
+    ...(coding.CODING_ENABLED
+      ? {
+          [CODING_TASK]: createCodingHandler({
+            prisma,
+            runner: new HttpCodingRunner(coding.CODING_RUNNER_URL, coding.CODING_RUNNER_TOKEN!),
+            notifications: new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE }),
+            budgetUsd: coding.CODING_MAX_BUDGET_USD,
+            maxTurns: coding.CODING_MAX_TURNS,
+            timeoutMs: coding.CODING_TIMEOUT_MINUTES * 60_000,
+            log,
+          }),
+        }
+      : {}),
   };
 
   const connection = redisConnectionFromUrl(env.REDIS_URL);
   const queue = createTaskQueue(connection);
   const runner = new TaskRunner(prisma, taskService, handlers, { workerId, log });
   const worker = startTaskWorker(connection, runner, { concurrency: env.WORKER_CONCURRENCY, log });
-  const dispatcher = new OutboxDispatcher(prisma, queue, { log });
+  // Coding turns take minutes: their own queue and slot(s), so chat replies never wait behind them.
+  const codingQueue = coding.CODING_ENABLED ? createTaskQueue(connection, CODING_QUEUE) : undefined;
+  const codingWorker = coding.CODING_ENABLED
+    ? startTaskWorker(connection, runner, {
+        concurrency: coding.CODING_CONCURRENCY,
+        queueName: CODING_QUEUE,
+        log,
+      })
+    : undefined;
+  const dispatcher = new OutboxDispatcher(prisma, queue, {
+    log,
+    queues: codingQueue ? { [CODING_QUEUE]: codingQueue } : {},
+  });
   const reaper = new Reaper(prisma, taskService, handlers, { log });
   dispatcher.start();
   reaper.start();
@@ -215,7 +247,10 @@ async function main() {
     );
   }).listen(env.WORKER_HEALTH_PORT, '0.0.0.0');
 
-  log.info({ workerId, concurrency: env.WORKER_CONCURRENCY }, 'agent worker started');
+  log.info(
+    { workerId, concurrency: env.WORKER_CONCURRENCY, coding: coding.CODING_ENABLED },
+    'agent worker started',
+  );
 
   let stopping = false;
   const shutdown = async (sig: string) => {
@@ -229,9 +264,12 @@ async function main() {
     academic?.stop();
     sweep.stop();
     health.close();
+    // Running coding turns are not waited for (they take minutes): the reaper marks them interrupted.
+    void codingWorker?.close(true);
     await worker.close(); // waits for in-flight tasks; anything cut off is recovered by the reaper
     await Promise.allSettled([
       queue.close(),
+      codingQueue?.close(),
       tools.close(),
       ...stores.map((s) => s.close()),
       prisma.$disconnect(),
