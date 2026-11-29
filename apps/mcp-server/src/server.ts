@@ -14,6 +14,7 @@ import type { AssistantToolDeps } from './tools/assistant.js';
 import type { GmailToolDeps } from './tools/gmail.js';
 import type { LmsToolDeps } from './tools/lms.js';
 import type { CliToolDeps } from './tools/cli.js';
+import type { CodingToolDeps } from './tools/coding.js';
 import type { GoogleFeature, GoogleOAuthService } from '@alfred/integrations/google';
 import type { MemoryToolDeps } from './tools/memory.js';
 
@@ -37,6 +38,8 @@ export interface McpHttpServerOptions {
   lms?: LmsToolDeps;
   /** cli_* tools (GitHub CLI...) through the isolated runner. */
   cli?: CliToolDeps;
+  /** coding_* tools (Claude Code in the isolated coding-runner). */
+  coding?: CodingToolDeps;
 }
 
 const FEATURES = new Set<GoogleFeature>([
@@ -109,6 +112,7 @@ export function createMcpHttpServer(o: McpHttpServerOptions): {
       gmail: o.google?.tools,
       lms: o.lms,
       cli: o.cli,
+      coding: o.coding,
       demoTools: o.demoTools,
     });
     return s;

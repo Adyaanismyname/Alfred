@@ -1,6 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
-import { ApprovalGrant, APPROVAL_META_KEY, CORRELATION_META_KEY } from '@alfred/contracts';
+import {
+  ApprovalGrant,
+  APPROVAL_META_KEY,
+  CORRELATION_META_KEY,
+  IDEMPOTENCY_META_KEY,
+} from '@alfred/contracts';
 import {
   accountFor,
   verifyAndConsumeGrant,
@@ -21,7 +26,13 @@ export interface ToolDefinition<I extends z.ZodObject, O extends z.ZodObject> {
   title: string;
   input: I;
   output: O;
-  handler: (args: z.infer<I>, ctx: { correlationId?: string }) => Promise<z.infer<O>>;
+  handler: (
+    args: z.infer<I>,
+    ctx: {
+      correlationId?: string;
+      /** `<runId>:<toolCallId>`: the same call retried has the same key. */ idempotencyKey?: string;
+    },
+  ) => Promise<z.infer<O>>;
 }
 
 /** Throw from a handler for a caller mistake; the message is returned verbatim, so keep it non-sensitive. */
@@ -83,7 +94,11 @@ export function defineTool<I extends z.ZodObject, O extends z.ZodObject>(
       }
 
       try {
-        const out = def.output.parse(await def.handler(args, { correlationId }));
+        const idempotencyKey =
+          typeof meta[IDEMPOTENCY_META_KEY] === 'string'
+            ? (meta[IDEMPOTENCY_META_KEY] as string)
+            : undefined;
+        const out = def.output.parse(await def.handler(args, { correlationId, idempotencyKey }));
         const text = JSON.stringify(out);
         if (Buffer.byteLength(text) > policy.maxResponseBytes)
           return fail(

@@ -115,6 +115,64 @@ export const cliClientEnv = z
   })
   .refine((e) => !e.CLI_ENABLED || e.CLI_RUNNER_TOKEN, 'CLI_ENABLED=true needs CLI_RUNNER_TOKEN');
 
+/**
+ * The isolated coding runner (apps/coding-runner, docs/CODING.md): the only process with a Claude credential. An API
+ * key (billed per use) is the documented route for programs built on the Agent SDK; a subscription token from
+ * `claude setup-token` needs an explicit acknowledgement (see docs/CODING.md, "Authentication").
+ */
+export const codingRunnerEnv = z
+  .object({
+    CODING_RUNNER_PORT: num(3400),
+    CODING_RUNNER_TOKEN: z.string().min(32, 'CODING_RUNNER_TOKEN must be >= 32 chars'),
+    CODING_WORKDIR: z.string().default('/work'),
+    ANTHROPIC_API_KEY: z.string().min(20).optional(),
+    CLAUDE_CODE_OAUTH_TOKEN: z.string().min(20).optional(),
+    CODING_ACCEPT_SUBSCRIPTION_TERMS: bool.default(false),
+    /** Read-only, repository-scoped GitHub token: clones private repositories and lets Claude use gh to read. */
+    CODING_GITHUB_READ_TOKEN: z.string().min(20).optional(),
+    CODING_MODEL: z.string().optional(),
+    CODING_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+    CODING_DISK_MB: z.coerce.number().int().min(1024).default(8192),
+    CODING_WORKSPACE_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+  })
+  .refine(
+    (e) => e.ANTHROPIC_API_KEY || e.CLAUDE_CODE_OAUTH_TOKEN,
+    'set ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN, see docs/CODING.md)',
+  )
+  .refine(
+    (e) => e.ANTHROPIC_API_KEY || e.CODING_ACCEPT_SUBSCRIPTION_TERMS,
+    'CLAUDE_CODE_OAUTH_TOKEN needs CODING_ACCEPT_SUBSCRIPTION_TERMS=true: read "Authentication" in docs/CODING.md first',
+  );
+
+/** Alfred's side of coding tasks: the worker runs turns, the MCP server offers the tools and opens pull requests. */
+export const codingEnv = z
+  .object({
+    CODING_ENABLED: bool.default(false),
+    CODING_RUNNER_URL: z.url().default('http://coding-runner:3400'),
+    CODING_RUNNER_TOKEN: z.string().min(32, 'CODING_RUNNER_TOKEN must be >= 32 chars').optional(),
+    /** Spending cap for one turn of work (Claude Code stops at it; the figure is Claude Code's estimate). */
+    CODING_MAX_BUDGET_USD: z.coerce.number().positive().max(50).default(3),
+    CODING_MAX_TURNS: z.coerce.number().int().min(5).max(500).default(80),
+    CODING_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(240).default(45),
+    CODING_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+    /** Comma-separated OWNER/REPO list Alfred may delegate work on. Empty: any repository the runner can clone. */
+    CODING_REPOS: z
+      .string()
+      .default('')
+      .transform((s) =>
+        s
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+      ),
+    /** mcp-server only: pushes approved branches and opens pull requests (Contents + Pull requests: write). */
+    CODING_GITHUB_TOKEN: z.string().min(20).optional(),
+  })
+  .refine(
+    (e) => !e.CODING_ENABLED || e.CODING_RUNNER_TOKEN,
+    'CODING_ENABLED=true needs CODING_RUNNER_TOKEN',
+  );
+
 export const lmsEnv = lmsScheduleEnv
   .extend({
     LMS_BASE_URL: z

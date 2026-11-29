@@ -15,6 +15,10 @@
     "./moodle": {
       "types": "./dist/moodle.d.ts",
       "default": "./dist/moodle.js"
+    },
+    "./coding": {
+      "types": "./dist/coding.d.ts",
+      "default": "./dist/coding.js"
     }
   },
   "scripts": {

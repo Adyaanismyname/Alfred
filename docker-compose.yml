@@ -99,6 +99,11 @@ services:
       CLI_ENABLED: ${CLI_ENABLED:-false}
       CLI_RUNNER_TOKEN: ${CLI_RUNNER_TOKEN:-}
       CLI_ALLOW_WRITES: ${CLI_ALLOW_WRITES:-false}
+      # Coding tasks (docs/CODING.md): tools, and pull requests after approval. Claude runs in coding-runner.
+      CODING_ENABLED: ${CODING_ENABLED:-false}
+      CODING_RUNNER_TOKEN: ${CODING_RUNNER_TOKEN:-}
+      CODING_REPOS: ${CODING_REPOS:-}
+      CODING_GITHUB_TOKEN: ${CODING_GITHUB_TOKEN:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -114,7 +119,7 @@ services:
       retries: 5
     # `egress` for Google (Gmail API, OAuth) and the LMS. It is the only process that holds integration credentials;
     # in code it talks only to Google's API hosts and the configured LMS_BASE_URL origin.
-    networks: [data, egress, cli]
+    networks: [data, egress, cli, coding]
     # 512m: LMS documents (PDF/PPTX up to 20 MB) are parsed in this process.
     deploy: { resources: { limits: { memory: 512m, cpus: '1.0' } } }
 
@@ -233,6 +238,13 @@ services:
       # Schedules the LMS sync (through mcp-server's lms_refresh); never sees LMS credentials.
       LMS_ENABLED: ${LMS_ENABLED:-false}
       LMS_SYNC_INTERVAL_MINUTES: ${LMS_SYNC_INTERVAL_MINUTES:-}
+      # Runs coding turns on their own queue (CODING_CONCURRENCY slots) against coding-runner.
+      CODING_ENABLED: ${CODING_ENABLED:-false}
+      CODING_RUNNER_TOKEN: ${CODING_RUNNER_TOKEN:-}
+      CODING_MAX_BUDGET_USD: ${CODING_MAX_BUDGET_USD:-}
+      CODING_MAX_TURNS: ${CODING_MAX_TURNS:-}
+      CODING_TIMEOUT_MINUTES: ${CODING_TIMEOUT_MINUTES:-}
+      CODING_CONCURRENCY: ${CODING_CONCURRENCY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -250,7 +262,7 @@ services:
       retries: 5
       start_period: 20s
     # Needs the internet for Groq, so it also joins `egress`. Postgres/Redis stay on `data` only.
-    networks: [data, egress]
+    networks: [data, egress, coding]
     stop_grace_period: 60s # let in-flight tasks finish; anything cut off is recovered by the reaper
     deploy: { resources: { limits: { memory: 768m, cpus: '1.5' } } }
 
@@ -367,6 +379,47 @@ services:
     networks: [cli, cli_egress]
     deploy: { resources: { limits: { memory: 256m, cpus: '0.5', pids: 64 } } }
 
+  # Claude Code, isolated (docs/CODING.md). Holds the Claude credential and at most a read-only GitHub token. No
+  # database, no Docker socket, no Alfred secrets, cannot push: publishing is done by mcp-server after approval.
+  # Optional: started only with COMPOSE_PROFILES=coding (plus CODING_ENABLED=true on worker and mcp-server).
+  coding-runner:
+    <<: *hardened
+    profiles: [coding]
+    build: { <<: *build, target: coding-runtime, args: { APP: coding-runner } }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CODING_RUNNER_TOKEN: ${CODING_RUNNER_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      CODING_ACCEPT_SUBSCRIPTION_TERMS: ${CODING_ACCEPT_SUBSCRIPTION_TERMS:-false}
+      CODING_GITHUB_READ_TOKEN: ${CODING_GITHUB_READ_TOKEN:-}
+      CODING_MODEL: ${CODING_MODEL:-}
+      CODING_CONCURRENCY: ${CODING_CONCURRENCY:-}
+      CODING_DISK_MB: ${CODING_DISK_MB:-}
+      CODING_WORKSPACE_DAYS: ${CODING_WORKSPACE_DAYS:-}
+    # Clones, worktrees, Claude sessions (resume survives restarts) and caches. Everything else is read-only.
+    volumes: [codingwork:/work]
+    tmpfs: ['/tmp:size=512m,mode=1777']
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3400/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    # `coding`: reachable by agent-worker and mcp-server only. `coding_egress`: its own internet route (Anthropic,
+    # GitHub, package registries), shared with nobody.
+    networks: [coding, coding_egress]
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { memory: '${CODING_MEMORY:-2g}', cpus: '${CODING_CPUS:-2.0}', pids: 512 }
+
 networks:
   # internal: containers here cannot reach the internet or the host network.
   data: { internal: true }
@@ -378,8 +431,13 @@ networks:
   cli: { internal: true }
   # Outbound internet for the cli-runner alone.
   cli_egress: {}
+  # agent-worker / mcp-server <-> coding-runner only.
+  coding: { internal: true }
+  # Outbound internet for the coding-runner alone.
+  coding_egress: {}
 
 volumes:
   pgdata:
   redisdata:
   wahasessions:
+  codingwork:

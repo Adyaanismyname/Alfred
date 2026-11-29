@@ -78,8 +78,8 @@ export class Reaper {
   /** QUEUED tasks with no pending outbox row that have sat untouched: publish them again (claim dedupes). */
   async republishLost(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - (this.o.lostQueuedMs ?? 5 * 60_000));
-    const lost = await this.prisma.$queryRaw<Array<{ id: string; priority: number }>>`
-      SELECT t.id::text AS id, t.priority FROM tasks t
+    const lost = await this.prisma.$queryRaw<Array<{ id: string; priority: number; type: string }>>`
+      SELECT t.id::text AS id, t.priority, t.type FROM tasks t
       WHERE t.status = 'QUEUED' AND t."availableAt" <= ${cutoff} AND t."updatedAt" <= ${cutoff}
         AND NOT EXISTS (
           SELECT 1 FROM outbox_events o WHERE o."dispatchedAt" IS NULL AND o.payload->>'taskId' = t.id::text)`;

@@ -979,3 +979,47 @@ model CliCommand {
   @@index([search], type: Gin)
   @@map("cli_commands")
 }
+
+/// A software task delegated to Claude Code in the isolated coding-runner (docs/CODING.md). One row per task; each
+/// turn of work (the first instruction, every follow-up) runs as a `coding.run` Task on its own one-slot queue.
+model CodingTask {
+  id             String    @id @default(uuid()) @db.Uuid
+  /// OWNER/REPO on github.com
+  repo           String
+  title          String
+  /// Branch the work started from (null until the runner resolved the repository's default branch).
+  base           String?
+  baseSha        String?
+  /// The task's own branch (claude/...). Nothing is pushed without the owner's approval.
+  branch         String
+  /// queued | running | waiting | completed | failed | interrupted | cancelled
+  status         String    @default("queued")
+  /// Claude Code session id: follow-ups resume it.
+  sessionId      String?
+  /// Every instruction sent so far: [{ text, at }].
+  instructions   Json      @default("[]")
+  /// Instructions waiting for the next turn (sent while Claude was working, or a follow-up).
+  pending        String[]  @default([])
+  /// The Task running the current or last turn.
+  currentTaskId  String?   @db.Uuid
+  turns          Int       @default(0)
+  /// Last turn: Claude's report, commands it ran (from the execution record), outcome.
+  result         Json?
+  diffStat       Json?
+  /// Unified diff against baseSha, capped. Repository content: untrusted.
+  diff           String?
+  headSha        String?
+  prNumber       Int?
+  prUrl          String?
+  costUsd        Float     @default(0)
+  inputTokens    Int       @default(0)
+  outputTokens   Int       @default(0)
+  lastError      String?
+  idempotencyKey String?   @unique
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  finishedAt     DateTime? @db.Timestamptz(3)
+
+  @@index([status, updatedAt])
+  @@map("coding_tasks")
+}

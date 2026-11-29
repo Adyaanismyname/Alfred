@@ -13,7 +13,7 @@ lives in [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
  You ── SSH / curl ─► (proxy: Traefik or nginx) ─► api (maintenance only) ──┘   │ agent-worker ──► Groq (egress only)   │
                                                                                 │   │ scheduler: briefings, follow-ups  │
                                                                                 │   └─► mcp-client ─► mcp-server        │
-                                                                                │ coding-worker (M5) · browser-worker (M4)│
+                                                                                │ coding-runner (M5, docs/CODING.md)    │
                                                                                 └───────────────────────────────────────┘
 ```
 
@@ -52,14 +52,14 @@ database   → prisma only; agent-core never imports it (it depends on ports)
 
 ## 3. Trust boundaries
 
-| Boundary               | Trusted side | Untrusted input                           | Enforcement                                                                                    |
-| ---------------------- | ------------ | ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Client → api           | api          | request body                              | owner bearer token, zod validation, rate limit                                                 |
-| WhatsApp → gateway     | gateway      | every message, media file, webhook        | HMAC-signed webhooks; `authorize()` owner-only gate before anything is stored; see WHATSAPP.md |
-| LLM → agent            | agent-core   | model output (tool names, args)           | JSON parse, registry lookup, deterministic permission engine                                   |
-| Tool result → LLM      | –            | emails, LMS text, web pages, repo content | wrapped as `untrusted` data, size-capped; can never alter policy                               |
-| agent → MCP server     | mcp-server   | tool calls                                | bearer token, private network, **independent** policy + HMAC approval-grant check              |
-| coding-worker → Claude | host         | Claude actions, repo contents             | OS-level isolation (see SECURITY.md); SDK permissions are supplementary                        |
+| Boundary               | Trusted side | Untrusted input                           | Enforcement                                                                                      |
+| ---------------------- | ------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Client → api           | api          | request body                              | owner bearer token, zod validation, rate limit                                                   |
+| WhatsApp → gateway     | gateway      | every message, media file, webhook        | HMAC-signed webhooks; `authorize()` owner-only gate before anything is stored; see WHATSAPP.md   |
+| LLM → agent            | agent-core   | model output (tool names, args)           | JSON parse, registry lookup, deterministic permission engine                                     |
+| Tool result → LLM      | –            | emails, LMS text, web pages, repo content | wrapped as `untrusted` data, size-capped; can never alter policy                                 |
+| agent → MCP server     | mcp-server   | tool calls                                | bearer token, private network, **independent** policy + HMAC approval-grant check                |
+| coding-runner → Claude | Alfred       | Claude actions, repo contents             | container isolation, no Alfred credentials, no push token; publishing needs approval (CODING.md) |
 
 Policy is **declared once** in `packages/permissions/src/manifest.ts` and consumed by both the
 agent and the MCP server. MCP tool descriptions/annotations are never used to authorise.

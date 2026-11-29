@@ -25,6 +25,7 @@ render() {
     -e "s|^MCP_AUTH_TOKEN=.*|MCP_AUTH_TOKEN=$(gen)|" \
     -e "s|^APPROVAL_SIGNING_SECRET=.*|APPROVAL_SIGNING_SECRET=$(gen)|" \
     -e "s|^CLI_RUNNER_TOKEN=.*|CLI_RUNNER_TOKEN=$(gen)|" \
+    -e "s|^CODING_RUNNER_TOKEN=.*|CODING_RUNNER_TOKEN=$(gen)|" \
     .env.example
 }
 

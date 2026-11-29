@@ -2,6 +2,7 @@ import { PROGRAMS } from '@alfred/cli';
 import {
   baseEnv,
   cliClientEnv,
+  codingEnv,
   embeddingsEnv,
   googleEnv,
   lmsEnv,
@@ -28,8 +29,10 @@ import {
   GoogleOAuthService,
   GoogleTokenApiImpl,
 } from '@alfred/integrations/google';
+import { GitHubRepos, HttpCodingRunner } from '@alfred/integrations/coding';
 import { MemoryService, OpenAiCompatibleEmbeddings } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
+import { TaskService } from '@alfred/task-engine';
 import { CliRegistry } from './cli/registry.js';
 import { HttpCliRunner } from './cli/runner-client.js';
 import { createLms } from './lms-setup.js';
@@ -131,6 +134,22 @@ if (cliCfg.CLI_ENABLED) {
   cli = { prisma, registry, runner, programs: PROGRAMS, allowWrites: cliCfg.CLI_ALLOW_WRITES, log };
 }
 
+// Coding tasks (docs/CODING.md): Claude Code runs in the isolated coding-runner. This process queues turns, reads
+// their records and, after the owner approves, publishes a branch with CODING_GITHUB_TOKEN (never given to Claude).
+const codingCfg = parseEnv(codingEnv);
+const coding: Parameters<typeof createMcpHttpServer>[0]['coding'] = codingCfg.CODING_ENABLED
+  ? {
+      prisma,
+      tasks: new TaskService(prisma),
+      runner: new HttpCodingRunner(codingCfg.CODING_RUNNER_URL, codingCfg.CODING_RUNNER_TOKEN!),
+      github: codingCfg.CODING_GITHUB_TOKEN
+        ? new GitHubRepos(codingCfg.CODING_GITHUB_TOKEN)
+        : undefined,
+      repos: codingCfg.CODING_REPOS,
+      timezone: env.USER_TIMEZONE,
+    }
+  : undefined;
+
 const s = createMcpHttpServer({
   authToken: env.MCP_AUTH_TOKEN,
   approvalSecret: env.APPROVAL_SIGNING_SECRET,
@@ -143,6 +162,7 @@ const s = createMcpHttpServer({
   google,
   lms,
   cli,
+  coding,
   assistant: {
     prisma,
     timezone: env.USER_TIMEZONE,
@@ -162,6 +182,8 @@ s.http.listen(env.MCP_PORT, '0.0.0.0', () =>
       gmail: Boolean(google),
       lms: Boolean(lms),
       cli: Boolean(cli),
+      coding: Boolean(coding),
+      pullRequests: Boolean(coding?.github),
     },
     'mcp server listening (private network only)',
   ),
