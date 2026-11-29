@@ -25,8 +25,9 @@ A provider is passed over when:
 | Cloudflare's daily budget cannot cover it     | skipped until 00:00 UTC                                               |
 | Other rejected request on the primary (Groq)  | not switched: the agent loop tells the model to fix its tool call     |
 
-If none can take the call now, the gate waits (bounded) for the soonest one, the retry layer tries up to 4 times,
-the task is retried, and finally you get the "Nothing's broken" message.
+If none can take the call now, the gate waits (up to 20 s) for the soonest one and the retry layer tries up to 4
+times; a rate limit asking for more than 20 s is not retried at all. A chat message then gets the "Nothing's broken"
+message at once. Background runs, and chat runs that already asked for approval or did something, are retried later.
 
 Only the inference call is repeated. The whole conversation travels with every request, so a run can change provider
 midway; tool execution, approvals and the journal are untouched. Tool-call ids that repeat are renamed, so a new call

@@ -17,6 +17,11 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
 
+## Replies stay on the latest message (2026-11-29)
+
+🟡 **Built and tested with fakes and real Postgres; not yet observed on the live assistant.** Fixes late and
+out-of-order replies: per-run history, chat rate limits fail at once, messages older than 5 minutes are skipped.
+
 ## Inference failover: Cloudflare Workers AI (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
 
 🟡 **Built; tested with fakes, real Postgres and real Redis; never run against the real Cloudflare endpoint, and no

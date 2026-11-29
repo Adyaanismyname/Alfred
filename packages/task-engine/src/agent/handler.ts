@@ -112,6 +112,9 @@ const RETRYABLE_FAILURES = new Set([
   'llm_connection',
 ]);
 
+/** A chat message first picked up later than this (outage, backlog) is skipped: a late answer reads as a wrong one. */
+const STALE_AFTER_MS = 5 * 60_000;
+
 const RUN_STATUS: Record<AgentOutcome['status'], RunStatus> = {
   completed: 'SUCCEEDED',
   waiting_approval: 'WAITING_APPROVAL',
@@ -166,13 +169,27 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
         };
       }
 
+      // Someone is waiting in a chat: such a run is given up rather than finished late, but only while that is
+      // harmless. Once it asked for approval or did something, asking again could repeat it, so it carries on.
+      const droppable = async () =>
+        run.origin === 'whatsapp' &&
+        (await d.prisma.approval.count({ where: { runId } })) === 0 &&
+        (await d.prisma.toolCall.count({ where: { runId, sideEffect: true } })) === 0;
+      if (Date.now() - run.createdAt.getTime() > STALE_AFTER_MS && (await droppable())) {
+        await d.prisma.agentRun.update({
+          where: { id: runId },
+          data: { status: 'FAILED', failureReason: 'stale', finishedAt: new Date() },
+        });
+        return { status: 'failed', error: 'stale', retryable: false };
+      }
+
       const [stored, { grants, rejectedToolCallIds }] = await Promise.all([
         store.load(runId),
         d.approvals.decisionsFor(runId),
       ]);
       let prior = stored;
       if (prior.length === 0) {
-        prior = await buildInitialMessages(d, run.conversationId);
+        prior = await buildInitialMessages(d, run.conversationId, runId);
         await store.appendAll(runId, prior);
       }
       // Telemetry rows are written off the critical path and awaited once, before the run's outcome is recorded.
@@ -285,7 +302,9 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           return { status: 'failed', error: `limit:${outcome.limit}`, retryable: false };
         }
         case 'failed': {
-          const retryable = RETRYABLE_FAILURES.has(outcome.reason);
+          const retryable =
+            RETRYABLE_FAILURES.has(outcome.reason) &&
+            !(outcome.reason === 'llm_rate_limit' && (await droppable()));
           await d.prisma.agentRun.update({
             where: { id: runId },
             data: {
@@ -304,12 +323,13 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
 async function buildInitialMessages(
   d: AgentHandlerDeps,
   conversationId: string | null,
+  runId: string,
 ): Promise<LlmMessage[]> {
   const arch = d.architecture ?? {};
   const [facts, conv, actions, catalog] = await Promise.all([
     d.memories.confirmedContext(),
     conversationId
-      ? d.conversations.buildContext(conversationId, d.historyChars ?? 6_000)
+      ? d.conversations.buildContext(conversationId, d.historyChars ?? 6_000, runId)
       : { summary: null, messages: [] },
     arch.recentActions ? recentActionsContext(d.prisma, d.registry, d.timezone) : '',
     arch.toolMode === 'catalog'

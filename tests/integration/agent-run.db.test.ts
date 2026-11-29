@@ -484,6 +484,77 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
     expect((await prisma.channelOutbound.findFirstOrThrow()).text).toMatch(/Nothing's broken/);
   });
 
+  it('answers its own message last, with each earlier one followed by its reply', async () => {
+    const w = world([{ text: 'reply one' }, { text: 'reply two' }]);
+    const a = await start('first question');
+    const b = await start('second question');
+    await start('third question');
+    await w.runner.process(a.taskId);
+    await w.runner.process(b.taskId);
+    const seen = w.llm.requests[1]!.messages.slice(1).map((m) => `${m.role}: ${m.content}`);
+    expect(seen).toEqual(['user: first question', 'assistant: reply one', 'user: second question']);
+  });
+
+  it('shows an unanswered message as dropped, so the next reply is not about it', async () => {
+    const w = world([{ error: new LlmError('no', 'auth') }, { text: 'here is the second answer' }]);
+    const a = await start('check my commit');
+    const b = await start('send a mail');
+    await w.runner.process(a.taskId);
+    await w.runner.process(b.taskId);
+    const seen = w.llm.requests[1]!.messages.slice(1);
+    expect(seen.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(seen[1]!.content).toMatch(/Not completed/);
+    expect(seen[2]!.content).toBe('send a mail');
+  });
+
+  it('a rate-limited chat message is given up at once, not answered later', async () => {
+    const w = world([{ error: new LlmError('rl', 'rate_limit') }]);
+    const s = await start('hello', { origin: 'whatsapp' });
+    await w.runner.process(s.taskId);
+    expect((await taskOf(s.taskId)).status).toBe('FAILED');
+    expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: s.runId } })).toMatchObject({
+      status: 'FAILED',
+      failureReason: 'llm_rate_limit',
+    });
+  });
+
+  it('a chat run that already did something resumes after a rate limit instead of asking again', async () => {
+    const w = world([
+      call('system_get_time', {}, 'c1'),
+      { error: new LlmError('rl', 'rate_limit') },
+    ]);
+    const s = await start('send it', { origin: 'whatsapp' });
+    await prisma.toolCall.create({
+      data: {
+        runId: s.runId,
+        providerCallId: 'earlier',
+        tool: 'demo_send_note',
+        args: {},
+        actionHash: 'h',
+        idempotencyKey: 'earlier',
+        sideEffect: true,
+        status: 'SUCCEEDED',
+      },
+    });
+    await w.runner.process(s.taskId);
+    expect((await taskOf(s.taskId)).status).toBe('QUEUED');
+  });
+
+  it('a chat message picked up long after it was sent is skipped, not answered', async () => {
+    const w = world([]);
+    const s = await start('send a mail', { origin: 'whatsapp' });
+    await prisma.agentRun.update({
+      where: { id: s.runId },
+      data: { createdAt: new Date(Date.now() - 3_600_000) },
+    });
+    await w.runner.process(s.taskId);
+    expect(w.llm.requests).toHaveLength(0);
+    expect((await taskOf(s.taskId)).status).toBe('FAILED');
+    const outbox = new Outbox({ prisma } as ConstructorParameters<typeof Outbox>[0]);
+    await new Settler(prisma, outbox).tick();
+    expect((await prisma.channelOutbound.findFirstOrThrow()).text).toMatch(/skipped it/);
+  });
+
   it('a worker lost on the last attempt ends the run, so it is reported', async () => {
     const w = world([]);
     const s = await start();

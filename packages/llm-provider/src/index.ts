@@ -204,6 +204,8 @@ export class RetryingProvider implements LlmProvider {
           !(e instanceof LlmError) ||
           !e.retryable ||
           attempt >= this.o.maxAttempts ||
+          // told to wait longer than we ever would: retrying sooner only fails again, later
+          (e.kind === 'rate_limit' && (e.retryAfterMs ?? 0) > this.o.maxDelayMs) ||
           opts.signal?.aborted
         )
           throw e;

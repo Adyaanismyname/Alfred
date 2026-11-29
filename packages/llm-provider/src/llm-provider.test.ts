@@ -309,6 +309,20 @@ describe('rate-limit evidence', () => {
       'high',
     );
   });
+  it('does not retry a rate limit that asks for a longer wait than it would ever sleep', async () => {
+    const chat = vi.fn(async () => {
+      throw new LlmError('rl', 'rate_limit', { retryAfterMs: 600_000 });
+    });
+    const p = new RetryingProvider(
+      { name: 'x', chat },
+      { maxAttempts: 4, baseDelayMs: 1, maxDelayMs: 20_000 },
+    );
+    await expect(
+      p.chat({ profile: 'fast', messages: [{ role: 'user', content: 'x' }], maxOutputTokens: 10 }),
+    ).rejects.toMatchObject({ kind: 'rate_limit' });
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
   it('a retried call reports its attempts and the time spent waiting', async () => {
     const calls = [
       new LlmError('rl', 'rate_limit', { retryAfterMs: 5000 }),

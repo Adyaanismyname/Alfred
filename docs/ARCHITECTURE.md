@@ -75,7 +75,9 @@ grant fails. Approval pauses the run (`waiting_approval`); no worker is held whi
 ## 5. Agent loop (implemented in `agent-core`)
 
 1. Receive request/event → create run (`RunService.start`: user message + run + task + outbox row in one transaction).
-2. Load history/memory (`buildInitialMessages`: confirmed memories + budgeted conversation + rolling summary).
+2. Load history/memory (`buildInitialMessages`: confirmed memories + budgeted conversation + rolling summary). The
+   run's own message is always last, later messages are left out, and each earlier one is followed by its reply or a
+   note that it got none.
 3. Offer manifest-allowed tools, translated MCP → function schemas.
 4. Call LLM. Record usage/cost/latency.
 5. For each requested tool call, in order: parse args → registry lookup → duplicate/loop check →
@@ -97,6 +99,8 @@ Side-effecting calls are never retried automatically. A timeout/disconnect durin
 - **Postgres down:** readiness fails; workers back off; nothing is acknowledged that was not stored.
 - **MCP server down:** client reconnects once for read-only calls; side-effect calls are not replayed.
 - **Provider rate limit:** classified, retried with exponential backoff + jitter, honours `retry-after`.
+- **Chat replies are on time or not at all:** a WhatsApp run that is rate-limited, or first picked up more than
+  5 minutes after it was sent, fails and the owner is told, unless it already asked for approval or did something.
 
 ## 7. Database
 

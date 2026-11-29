@@ -118,12 +118,16 @@ export class FailoverProvider implements LlmProvider {
       }
       throw new LlmError('no provider has allowance left', 'rate_limit');
     }
-    const retryable = errors.find((e) => e.retryable);
-    if (retryable) throw retryable;
+    // Report the shortest wait there is, so the retry layer does not give up while someone frees up soon.
+    const retryable = errors
+      .filter((e) => e.retryable)
+      .sort((a, b) => (a.retryAfterMs ?? 0) - (b.retryAfterMs ?? 0))[0];
+    const cooling = Math.min(...waiting.map((w) => w.delay));
+    if (retryable && (retryable.retryAfterMs ?? 0) <= cooling) throw retryable;
     // Someone is only cooling down: report that, so the bounded retry and recovery path gets its chance.
     if (waiting.length)
       throw new LlmError('no provider can take the call now', 'rate_limit', {
-        retryAfterMs: Math.min(...waiting.map((w) => w.delay)),
+        retryAfterMs: cooling,
         cause: errors.at(-1),
       });
     throw errors.at(-1)!;
