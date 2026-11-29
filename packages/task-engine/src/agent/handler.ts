@@ -1,5 +1,6 @@
 import {
   buildCatalog,
+  type CachedTool,
   currentTimeLine,
   defaultSystemPrompt,
   runAgent,
@@ -27,6 +28,7 @@ import type { HandlerOutcome, TaskHandler } from '../runner.js';
 import type { ApprovalService } from './approval-service.js';
 import { PrismaRunJournal } from './journal.js';
 import { recentActionsContext } from './recent-actions.js';
+import { conversationReferences } from './references.js';
 import { RunMessageStore } from './message-store.js';
 import { AGENT_RUN_TASK } from './run-service.js';
 
@@ -39,6 +41,10 @@ export interface AgentArchitecture {
   toolMode?: 'all' | 'catalog';
   /** Put what Alfred recently did (with ids) into the model's context. */
   recentActions?: boolean;
+  /** Put the ids earlier runs of this conversation worked with into the model's context (default on). */
+  references?: boolean;
+  /** Catalog mode: token budget for tool definitions kept between runs of a conversation (0 = keep none). */
+  toolCacheTokens?: number;
   reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
@@ -111,6 +117,9 @@ const RETRYABLE_FAILURES = new Set([
   'llm_server',
   'llm_connection',
 ]);
+
+/** Used when AGENT_TOOL_CACHE_TOKENS is unset. */
+export const TOOL_CACHE_TOKENS = 1_500;
 
 /** A chat message first picked up later than this (outage, backlog) is skipped: a late answer reads as a wrong one. */
 const STALE_AFTER_MS = 5 * 60_000;
@@ -192,6 +201,12 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
         prior = await buildInitialMessages(d, run.conversationId, runId);
         await store.appendAll(runId, prior);
       }
+      const toolCacheTokens = d.architecture?.toolCacheTokens ?? TOOL_CACHE_TOKENS;
+      const caching =
+        d.architecture?.toolMode === 'catalog' &&
+        toolCacheTokens > 0 &&
+        run.conversationId !== null;
+      const activeTools = caching ? await loadToolCache(d, run.conversationId!) : [];
       // Telemetry rows are written off the critical path and awaited once, before the run's outcome is recorded.
       const telemetry: Promise<void>[] = [];
 
@@ -202,6 +217,7 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           principal: { origin: run.origin as RequestOrigin, permissions: [] },
           profile: run.profile as ModelProfile,
           priorMessages: prior,
+          activeTools,
           grants,
           rejectedToolCallIds,
           carriedStats: {
@@ -224,6 +240,7 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           limits: d.limits,
           reliability: { style: 'chat', answerMode: d.architecture?.answerMode },
           toolMode: d.architecture?.toolMode,
+          toolCacheTokens,
           reasoningEffort: d.architecture?.reasoningEffort,
           signal: ctx.signal,
           journal: new PrismaRunJournal(d.prisma, runId),
@@ -234,6 +251,14 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
       for (const r of await Promise.allSettled(telemetry))
         if (r.status === 'rejected')
           d.log?.warn({ err: String(r.reason) }, 'telemetry write failed');
+      // Saved whatever the outcome: what was discovered stays useful. A cache, so failing to save never fails a run.
+      if (caching && outcome.activeTools)
+        await d.prisma.conversation
+          .update({
+            where: { id: run.conversationId! },
+            data: { activeTools: outcome.activeTools as unknown as Prisma.InputJsonValue },
+          })
+          .catch((e: unknown) => d.log?.warn({ err: String(e) }, 'tool cache not saved'));
 
       const base = {
         // 'fast' may have been promoted to 'reasoning'; a resumed run must not fall back to the weaker model
@@ -326,7 +351,7 @@ async function buildInitialMessages(
   runId: string,
 ): Promise<LlmMessage[]> {
   const arch = d.architecture ?? {};
-  const [facts, conv, actions, catalog] = await Promise.all([
+  const [facts, conv, actions, catalog, references] = await Promise.all([
     d.memories.confirmedContext(),
     conversationId
       ? d.conversations.buildContext(conversationId, d.historyChars ?? 6_000, runId)
@@ -344,6 +369,9 @@ async function buildInitialMessages(
           ),
         )
       : '',
+    conversationId && arch.references !== false
+      ? conversationReferences(d.prisma, d.registry, d.timezone, conversationId)
+      : '',
   ]);
   const known = renderKnownFacts(facts, conv.summary);
   const system = [
@@ -355,11 +383,23 @@ async function buildInitialMessages(
     catalog,
     known,
     actions,
+    references,
     currentTimeLine(d.timezone, new Date()),
   ]
     .filter(Boolean)
     .join('\n\n');
   return [{ role: 'system', content: system }, ...conv.messages];
+}
+
+async function loadToolCache(d: AgentHandlerDeps, conversationId: string): Promise<CachedTool[]> {
+  const row = await d.prisma.conversation.findUnique({
+    where: { id: conversationId },
+    select: { activeTools: true },
+  });
+  const v: unknown = row?.activeTools;
+  return Array.isArray(v)
+    ? v.filter((t): t is CachedTool => typeof t?.name === 'string' && typeof t?.hash === 'string')
+    : [];
 }
 
 /**

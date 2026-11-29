@@ -17,6 +17,33 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
 
+## Conversation tool cache and references (2026-11-29)
+
+🟡 **Built; tested with a scripted model, real Postgres and the real MCP tools. Not measured with a real model.**
+
+- Catalog mode keeps recently used tool definitions per conversation (`conversations.activeTools`, migration
+  `20261130120000_conversation_tool_cache`): `AGENT_TOOL_CACHE_TOKENS` (1500, 0 = off), most recently used kept, a
+  definition that changed or disappeared is dropped. `use_tools` still loads anything else. Calling an unloaded tool
+  loads it without running it. Permissions and approvals are unchanged.
+- Each run gets the identifiers earlier runs of the conversation used (draft ids, content hashes, reminder ids; last
+  24 h, about 300 tokens at most). Only identifier-shaped values, never text from a result.
+- `CLOUDFLARE_THINKING=off` sends `chat_template_kwargs.enable_thinking=false`. Cloudflare's schema lists that object
+  without naming its keys; the key is from Google's Gemma template. Check with `pnpm eval:providers` before relying on it.
+
+Benchmark, scripted shortest-route model (`pnpm bench tests/bench/tool-cache.bench.ts`), five messages, mechanics only:
+
+|           | model calls | prompt tokens (estimate) | discovery steps | repeat lookups | tasks done |
+| --------- | ----------- | ------------------------ | --------------- | -------------- | ---------- |
+| cache off | 17          | 32,583                   | 6               | 1              | 5/5        |
+| cache on  | 13          | 27,157                   | 3               | 0              | 5/5        |
+
+Real traffic before this change (`gemma-4-26b`, 2026-11-29, five consecutive email requests): 16 model calls, 80,212
+input and 7,744 output tokens, 8 `use_tools` calls, 3/5 succeeded (one 2-minute limit, one rate limit). The outputs of
+about 1,000 tokens or more were all in the two failed requests. Latency, reasoning tokens and waits were not recorded
+in that report; `scripts/recent-runs.mjs` prints them now.
+
+Still to measure: `LIVE_VARIANTS=catalog,catalog-cache pnpm eval:live` (real model; it has no Gmail scenario).
+
 ## Catalog mode: load tools without asking (2026-11-29)
 
 🟡 **Wording change only; the model's behaviour has not been measured (`pnpm eval:live`, no Gmail scenario yet).**

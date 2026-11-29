@@ -47,6 +47,10 @@ export interface TurnRecord {
   outputTokens: number;
   llmMs: number;
   retries: number;
+  /** Calls spent finding tools: use_tools, plus calls to a tool that was not loaded. */
+  discoverySteps: number;
+  /** Time spent waiting for rate limits and retries. */
+  waitedMs: number;
   /** Times the harness's own checks bounced the model's answer back (wasted calls; shows when checks fight the model). */
   harnessRejections: number;
   turnMs: number;
@@ -193,6 +197,8 @@ export class Stack {
         toolMode: variant.toolMode,
         recentActions: variant.recentActions,
         reasoningEffort: variant.reasoningEffort,
+        toolCacheTokens: variant.toolCacheTokens ?? 0,
+        references: variant.references ?? false,
       },
     });
     return new Stack(
@@ -293,6 +299,15 @@ export class Stack {
     const events = await this.prisma.taskEvent.findMany({
       where: { type: 'agent.llm', at: { gt: since } },
     });
+    const tools = await this.prisma.taskEvent.findMany({
+      where: { type: { in: ['agent.tool.requested', 'agent.tool.denied'] }, at: { gt: since } },
+    });
+    const discoverySteps = tools.filter((e) => {
+      const d = e.data as { tool?: string; reason?: string } | null;
+      return e.type === 'agent.tool.requested'
+        ? d?.tool === 'use_tools'
+        : /not loaded/.test(d?.reason ?? '');
+    }).length;
     const checks = await this.prisma.taskEvent.findMany({
       where: { type: 'agent.answer.checked', at: { gt: since } },
     });
@@ -319,6 +334,11 @@ export class Stack {
           (n, e) => n + Math.max(0, ((e.data as { attempts?: number } | null)?.attempts ?? 1) - 1),
           0,
         ) + this.retries.n,
+      discoverySteps,
+      waitedMs: events.reduce(
+        (n, e) => n + ((e.data as { waitedMs?: number } | null)?.waitedMs ?? 0),
+        0,
+      ),
       harnessRejections: checks.filter((c) => (c.data as { ok?: boolean } | null)?.ok === false)
         .length,
       turnMs: Date.now() - t0,

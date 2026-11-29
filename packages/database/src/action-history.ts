@@ -18,12 +18,16 @@ export interface ActionRecord {
  */
 export async function listRecentActions(
   prisma: PrismaClient,
-  o: { tools: string[]; sinceHours?: number; limit?: number },
+  o: { tools: string[]; sinceHours?: number; limit?: number; conversationId?: string },
 ): Promise<ActionRecord[]> {
   if (o.tools.length === 0) return [];
   const since = new Date(Date.now() - (o.sinceHours ?? 24) * 3_600_000);
   const calls = await prisma.toolCall.findMany({
-    where: { tool: { in: o.tools }, createdAt: { gt: since } },
+    where: {
+      tool: { in: o.tools },
+      createdAt: { gt: since },
+      ...(o.conversationId ? { run: { conversationId: o.conversationId } } : {}),
+    },
     orderBy: { createdAt: 'desc' },
     take: Math.min(o.limit ?? 12, 100),
   });

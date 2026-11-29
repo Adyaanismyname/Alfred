@@ -126,6 +126,7 @@ async function main() {
       architecture: {
         answerMode: env.AGENT_ANSWER_MODE,
         toolMode: env.AGENT_TOOL_MODE,
+        toolCacheTokens: env.AGENT_TOOL_CACHE_TOKENS,
         recentActions: env.AGENT_RECENT_ACTIONS,
         reasoningEffort: env.AGENT_REASONING_EFFORT,
       },

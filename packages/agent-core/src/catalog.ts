@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { LlmToolDef } from '@alfred/llm-provider';
+import { canonicalJson } from '@alfred/permissions';
 
 export const USE_TOOLS = 'use_tools';
 
@@ -22,7 +24,49 @@ export function buildCatalog(tools: Array<{ name: string; description: string }>
     return s.length > 140 ? s.slice(0, 137) + '...' : s;
   };
   return [
-    'YOUR TOOLS (catalog). All of these are available to you: load what you need with use_tools and then call it, without asking the owner first. Where an action needs their approval, calling its tool is what asks them.',
+    'YOUR TOOLS (catalog). All of these are available to you: load what you need with use_tools and then call it, without asking the owner first. A tool you are already offered needs no loading. Where an action needs their approval, calling its tool is what asks them.',
     ...tools.map((t) => `- ${t.name}: ${first(t.description)}`),
   ].join('\n');
 }
+
+/** A tool definition loaded earlier in a conversation. The hash is of the definition it was loaded with. */
+export interface CachedTool {
+  name: string;
+  hash: string;
+}
+
+export const toolHash = (d: LlmToolDef) =>
+  createHash('sha256').update(canonicalJson(d)).digest('hex').slice(0, 16);
+
+/** Rough prompt cost of offering a definition (about four characters to a token). */
+export const toolTokens = (d: LlmToolDef) => Math.ceil(JSON.stringify(d).length / 4);
+
+/**
+ * The definitions worth offering again: `names` is most recently used first, and what does not fit the token budget
+ * is dropped, oldest first in effect. Only definitions that exist now are kept.
+ */
+export function fitToolCache(
+  names: Iterable<string>,
+  defs: ReadonlyMap<string, LlmToolDef>,
+  budgetTokens: number,
+): CachedTool[] {
+  const out: CachedTool[] = [];
+  let used = 0;
+  for (const name of new Set(names)) {
+    const d = defs.get(name);
+    if (!d || used + toolTokens(d) > budgetTokens) continue;
+    used += toolTokens(d);
+    out.push({ name, hash: toolHash(d) });
+  }
+  return out;
+}
+
+/** Cached entries whose definition is unchanged. A changed or removed tool must be discovered afresh. */
+export const validCachedTools = (
+  cache: readonly CachedTool[],
+  defs: ReadonlyMap<string, LlmToolDef>,
+) =>
+  cache.filter((c) => {
+    const d = defs.get(c.name);
+    return d !== undefined && toolHash(d) === c.hash;
+  });

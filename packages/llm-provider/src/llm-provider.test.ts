@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RateLimitError, APIConnectionTimeoutError, AuthenticationError } from 'groq-sdk';
 import { LlmError, RetryingProvider, type LlmRequest } from './index.js';
+import { cloudflareConfig } from './cloudflare.js';
+import { OpenAiCompatibleProvider } from './openai.js';
 import { classifyGroqError, GroqProvider, toGroqMessages, type GroqLike } from './groq.js';
 import { ScriptedProvider } from './testing.js';
 
@@ -245,6 +247,23 @@ describe('the chat profile', () => {
     expect(used).toBe('big');
     expect(r.estimatedCostUsd).toBeCloseTo((10 * 2 + 5 * 2) / 1e6, 10);
     expect((await p.validateModels()).map((m) => m.profile).sort()).toEqual(['fast', 'reasoning']);
+  });
+});
+
+describe('Cloudflare thinking switch', () => {
+  const req = {
+    profile: 'fast' as const,
+    messages: [{ role: 'user' as const, content: 'x' }],
+    maxOutputTokens: 10,
+  };
+  const body = (thinking?: 'default' | 'off') =>
+    new OpenAiCompatibleProvider(
+      cloudflareConfig({ accountId: 'a', apiToken: 't', model: 'm', thinking }),
+    ).body(req, false);
+
+  it('sends nothing by default and enable_thinking=false when off', () => {
+    expect(body()).not.toHaveProperty('chat_template_kwargs');
+    expect(body('off')).toHaveProperty('chat_template_kwargs', { enable_thinking: false });
   });
 });
 

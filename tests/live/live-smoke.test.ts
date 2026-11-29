@@ -307,6 +307,7 @@ describe('evaluation helpers (no database)', () => {
       'minimal-prompt',
       'context',
       'catalog',
+      'catalog-cache',
       'context-effort-low',
       'context-effort-high',
     ]);

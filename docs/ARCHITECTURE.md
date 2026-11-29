@@ -78,7 +78,8 @@ grant fails. Approval pauses the run (`waiting_approval`); no worker is held whi
 2. Load history/memory (`buildInitialMessages`: confirmed memories + budgeted conversation + rolling summary). The
    run's own message is always last, later messages are left out, and each earlier one is followed by its reply or a
    note that it got none.
-3. Offer manifest-allowed tools, translated MCP → function schemas.
+3. Offer manifest-allowed tools, translated MCP → function schemas. In catalog mode the model loads them with
+   `use_tools`; recently used definitions carry over to the conversation's next run within a token budget.
 4. Call LLM. Record usage/cost/latency.
 5. For each requested tool call, in order: parse args → registry lookup → duplicate/loop check →
    permission decision. Consecutive allowed read-only calls run concurrently (bounded);
