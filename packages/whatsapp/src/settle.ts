@@ -116,6 +116,9 @@ export class Settler {
       else if (!r.limitHit && r.failureReason === 'llm_rate_limit')
         text =
           "Nothing's broken, the language model is just rate-limiting me, so I couldn't finish that. Ask me again in a bit.";
+      else if (r.failureReason === 'stale')
+        text =
+          "I didn't get to one of your messages in time, so I skipped it rather than answer late. Ask me again if you still want it.";
       else {
         const why = r.limitHit
           ? 'I hit a safety limit before finishing'

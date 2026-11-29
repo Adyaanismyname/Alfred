@@ -1,4 +1,4 @@
-import type { MessageRole, PrismaClient } from '@alfred/database';
+import type { Message, MessageRole, PrismaClient, RunStatus } from '@alfred/database';
 import type { LlmMessage, LlmProvider, ModelProfile } from '@alfred/llm-provider';
 
 export interface ConversationContext {
@@ -14,6 +14,17 @@ export type Summarizer = (input: {
 }) => Promise<string>;
 
 const MAX_SUMMARY_CHARS = 4000;
+
+/** Stands in for the reply an earlier request never got, so it cannot be mistaken for the one to answer now. */
+const NO_REPLY: Partial<Record<RunStatus, string>> = {
+  CREATED: '[Still being handled separately.]',
+  QUEUED: '[Still being handled separately.]',
+  RUNNING: '[Still being handled separately.]',
+  WAITING_APPROVAL: '[Waiting for the owner to approve it.]',
+  RECONCILIATION_REQUIRED: '[Unknown whether this went through; the owner was asked to check.]',
+  FAILED: '[Not completed: dropped unless they ask for it again.]',
+  CANCELLED: '[Not completed: dropped unless they ask for it again.]',
+};
 
 type Tx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
 
@@ -58,7 +69,16 @@ export class ConversationService {
     );
   }
 
-  async buildContext(conversationId: string, maxChars: number): Promise<ConversationContext> {
+  /**
+   * The history a model sees. With `runId` it is built for that run: its own message comes last, messages sent
+   * after it are left out, and each earlier message is followed by its own reply (or a note that it got none).
+   * Stored order alone cannot do this, because replies are appended whenever their run happens to finish.
+   */
+  async buildContext(
+    conversationId: string,
+    maxChars: number,
+    runId?: string,
+  ): Promise<ConversationContext> {
     const conv = await this.prisma.conversation.findUniqueOrThrow({
       where: { id: conversationId },
     });
@@ -67,14 +87,53 @@ export class ConversationService {
       orderBy: { seq: 'desc' },
       take: 200,
     });
+    rows.reverse();
+    const turns = runId ? await this.turnsFor(conversationId, runId, rows) : rows;
     const picked: ConversationContext['messages'] = [];
     let used = conv.summary?.length ?? 0;
-    for (const r of rows) {
+    for (const r of turns.toReversed()) {
       if (used + r.content.length > maxChars && picked.length > 0) break;
       used += r.content.length;
       picked.unshift({ role: r.role === 'USER' ? 'user' : 'assistant', content: r.content });
     }
     return { summary: conv.summary, messages: picked };
+  }
+
+  private async turnsFor(
+    conversationId: string,
+    runId: string,
+    rows: Message[],
+  ): Promise<Array<Pick<Message, 'role' | 'content'>>> {
+    // Fetched on its own: a delayed run's message may already be behind the summary.
+    const own = await this.prisma.message.findFirst({
+      where: { conversationId, runId, role: 'USER' },
+    });
+    if (!own) return rows;
+    const earlier = rows.filter((r) => r.seq < own.seq);
+    const asked = earlier.flatMap((r) => (r.role === 'USER' && r.runId ? [r.runId] : []));
+    const status = new Map(
+      (
+        await this.prisma.agentRun.findMany({
+          where: { id: { in: asked } },
+          select: { id: true, status: true },
+        })
+      ).map((r) => [r.id, r.status]),
+    );
+    const out: Array<Pick<Message, 'role' | 'content'>> = [];
+    for (const r of earlier) {
+      if (r.role !== 'USER') {
+        // replies to a message listed here are placed right after it, below
+        if (!r.runId || !status.has(r.runId)) out.push(r);
+        continue;
+      }
+      out.push(r);
+      if (!r.runId) continue;
+      const replies = rows.filter((x) => x.runId === r.runId && x.role !== 'USER');
+      const note = NO_REPLY[status.get(r.runId)!];
+      if (replies.length) out.push(...replies);
+      else if (note) out.push({ role: 'ASSISTANT', content: note });
+    }
+    return [...out, own];
   }
 
   /**
