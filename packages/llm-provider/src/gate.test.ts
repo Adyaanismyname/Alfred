@@ -131,7 +131,7 @@ describe('capacity booking', () => {
   });
 
   it('a request that can never fit is refused as too large', async () => {
-    for (const o of [{ limits: { tpm: 50 } }, { maxRequestTokens: 50 }]) {
+    for (const o of [{ limits: { tpm: 10 } }, { maxRequestTokens: 50 }]) {
       const w = world(o);
       expect(await w.gate.peek('interactive', req)).toMatchObject({
         waitMs: Infinity,
@@ -142,6 +142,25 @@ describe('capacity booking', () => {
         opts: { status: 413 },
       });
     }
+  });
+
+  it('does not rule a route out on the expected reply or a small estimating error', async () => {
+    const w = world({ limits: { tpm: 8000 } });
+    // what one background call left behind in production: a long reply expected, and fewer bytes per token
+    w.store.s.outputTokens = 700;
+    w.store.s.bytesPerToken = 3.48;
+    const sized = (bytes: number): LlmRequest => ({
+      ...req,
+      maxOutputTokens: 2048,
+      messages: [{ role: 'user', content: 'x'.repeat(bytes) }],
+    });
+    // about 7,900 and 8,600 input tokens: either may well fit, and the provider answers 413 if not
+    for (const bytes of [27_400, 30_000])
+      expect(await w.gate.peek('interactive', sized(bytes))).toMatchObject({ waitMs: 0 });
+    expect(await w.gate.peek('interactive', sized(40_000))).toMatchObject({ limit: 'too_large' });
+    // it books the whole minute, so the next call waits
+    await w.gate.admit('interactive', sized(27_400));
+    expect((await w.gate.peek('interactive', sized(27_400))).waitMs).toBeGreaterThan(30_000);
   });
 
   it('background calls leave the reserve, never book ahead, and never wait forever', async () => {
