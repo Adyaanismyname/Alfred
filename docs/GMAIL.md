@@ -42,6 +42,24 @@ asks only for _read_ and _compose/send_ (`gmail.readonly`, `gmail.compose`). Che
   Say yes and it goes out (Alfred checks it really is in Sent).
 - "send it tomorrow at 9am instead" / "email the team at 8 on Monday": the same approval, showing the send time. At
   that time Alfred sends it and messages you. "what emails are scheduled?", "cancel that scheduled email".
+- "find the assignment PDF my professor emailed yesterday", "send me all the attachments from that email", "forward
+  me the CV someone sent last week": the actual files arrive in the chat as WhatsApp documents.
+
+## Attachments
+
+`gmail_list_attachments` shows the files of up to 10 emails (name, type, size and a `part` reference) without their
+bodies; `gmail_get_attachments` copies all of an email's files, or chosen parts, into Alfred's file storage and returns
+artifact ids; `artifact_send` sends them. The bytes go Gmail -> mcp-server -> Postgres -> whatsapp-gateway -> WAHA and
+never through the model. Details:
+
+- Nested MIME (forwarded emails, `multipart/related` inside `multipart/mixed`), parts without a filename that are
+  marked as attachments, small parts Gmail returns inline, RFC 2047 encoded filenames. Gmail's attachment ids change
+  on every read, so parts are referenced by their stable part id and the attachment id is used at once.
+- Images embedded in the body (logos, signatures) are marked `inline` and skipped unless asked for by part.
+- The type and extension come from the file's bytes (a PDF sent as `application/octet-stream` named "Assignment 3"
+  becomes `Assignment 3.pdf`). Programs (`.exe`, `.apk`, PE/ELF/Mach-O) are refused.
+- A file already copied is reused; nothing is downloaded twice. Size limit and storage: `ARTIFACT_*` (DEPLOYMENT.md).
+- Only the existing `gmail.readonly` scope is used: no new permission, no reconnect needed.
 
 ## How it stays safe
 
@@ -57,4 +75,5 @@ asks only for _read_ and _compose/send_ (`gmail.readonly`, `gmail.compose`). Che
 
 ## Not built yet
 
-Important-email classification and background sync (`gmail_get_important`), attachments, labels/archive, Calendar.
+Important-email classification and background sync (`gmail_get_important`), labels/archive, Calendar. Attaching files
+to outgoing email.

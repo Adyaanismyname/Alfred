@@ -40,6 +40,10 @@ export const mcpServerEnv = z.object({
   /** Let Alfred message OTHER people on WhatsApp (always with your approval). Raises the account risk: see docs/WHATSAPP.md. */
   WHATSAPP_ALLOW_THIRD_PARTY: bool.default(false),
   WHATSAPP_THIRD_PARTY_DAILY_LIMIT: num(10),
+  /** Stored files (downloads, uploads, reports): largest single file, total storage, days a download is kept. */
+  ARTIFACT_MAX_MB: num(25),
+  ARTIFACT_QUOTA_MB: num(500),
+  ARTIFACT_RETENTION_DAYS: num(30),
   /** Secret shared with the backend to verify approval grants. */
   APPROVAL_SIGNING_SECRET: z.string().min(32, 'APPROVAL_SIGNING_SECRET must be >= 32 chars'),
   /** Comma-separated Host headers accepted by the MCP server (DNS-rebinding guard). */

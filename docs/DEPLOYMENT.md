@@ -73,6 +73,9 @@ it only after CI is green (`git push origin main:production`), or turn auto-depl
 - **Do not publish ports 80/443.** Traefik owns them. The base compose publishes nothing; keep it that way.
 - **Persistent data lives in named volumes** (`pgdata`, `redisdata`), which survive redeploys. Do not replace them
   with `./relative` bind mounts: Dokploy re-clones the repo each deploy, which would wipe them.
+- **Stored files** (LMS and Gmail downloads, your WhatsApp uploads, reports) are rows in Postgres, so they live in
+  `pgdata` and are in every backup. No extra volume. Optional limits in the Environment tab: `ARTIFACT_MAX_MB` (25),
+  `ARTIFACT_QUOTA_MB` (500), `ARTIFACT_RETENTION_DAYS` (30, downloads only). Budget `pgdata` and backups for the quota.
 - **Only the service you attach a domain to joins Traefik's network.** The API is the only public service;
   Postgres, Redis and the MCP server stay on the internal `data` network with no internet, and only
   `agent-worker` can reach the internet (to call Groq).

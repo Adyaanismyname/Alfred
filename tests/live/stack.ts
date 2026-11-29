@@ -3,6 +3,7 @@ import { AgentLimits } from '@alfred/contracts';
 import type { PrismaClient } from '@alfred/database';
 import type { GatewayTool, ToolCallRequest, ToolCallResult, ToolGateway } from '@alfred/agent-core';
 import type { LlmProvider } from '@alfred/llm-provider';
+import { ArtifactStore } from '@alfred/integrations';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
@@ -149,7 +150,12 @@ export class Stack {
       log: createLogger({ service: 'eval', level: 'silent' }),
       demoTools: false,
       memory: { memory: memories },
-      assistant: { prisma, timezone: TZ, thirdParty: { dailyLimit: 50 } },
+      assistant: {
+        prisma,
+        timezone: TZ,
+        thirdParty: { dailyLimit: 50 },
+        artifacts: new ArtifactStore(prisma),
+      },
       lms,
       cli,
     });

@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { AcademicCourse, AcademicRecord, PrismaClient } from '@alfred/database';
-import { extractDocument } from '@alfred/integrations';
+import { ArtifactError, type ArtifactStore } from '@alfred/integrations';
 import {
   fileVersion,
   MoodleError,
@@ -18,10 +17,10 @@ export interface LmsToolDeps {
   sync: MoodleSync;
   timezone: string;
   intervalMinutes: number;
-  /** Per-file download limit (default 20 MB). */
-  maxFileBytes?: number;
-  /** Total size of LMS files kept in Alfred's storage before the oldest are evicted (default 300 MB). */
-  cacheBytes?: number;
+  /** Downloads are kept here (size limit, quota, retention). */
+  artifacts: ArtifactStore;
+  /** Resolves on the next change to a WhatsApp outbound row, or after `ms`. */
+  outboundChanged?: (ms: number) => Promise<void>;
 }
 
 export const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
@@ -126,14 +125,6 @@ export const courseLabel = (c: { code: string | null; name: string }) => c.code 
 
 // ---------------------------------------------------------------- documents
 
-const safeName = (n: string) =>
-  n
-    .normalize('NFKC')
-    .replace(/[\\/:*?"<>|]+/g, '_')
-    .replace(/\p{Cc}+/gu, '')
-    .replace(/^[.\s]+/, '')
-    .slice(-120) || 'file';
-
 type FileData = {
   filename?: string;
   mimeType?: string | null;
@@ -180,105 +171,59 @@ export const isUuid = (s: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
 /**
- * The file in Alfred's storage, downloaded once per Moodle version (re-downloaded only when Moodle reports a change).
- * Size-limited; the oldest cached LMS files are evicted beyond the storage quota.
+ * The file in Alfred's storage, downloaded once per Moodle version (re-downloaded only when Moodle reports a change,
+ * or after the stored copy expired or was evicted). Size limit, quota and retention: ArtifactStore.
  */
 export async function ensureDocument(d: LmsToolDeps, r: AcademicRecord): Promise<StoredDoc> {
   const data = (r.data ?? {}) as FileData;
   const version = fileVersion(data as Record<string, unknown>);
+  const view = (a: {
+    id: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    text: string | null;
+    textSource: string | null;
+  }): StoredDoc => ({
+    attachmentId: a.id,
+    filename: a.filename,
+    mimeType: a.mimeType,
+    sizeBytes: a.sizeBytes,
+    text: a.text,
+    source: a.textSource?.replace(/^lms:/, '') ?? null,
+  });
   if (data.cache?.version === version) {
-    const a = await d.prisma.attachment.findUnique({
-      where: { id: data.cache.attachmentId },
-      select: {
-        id: true,
-        filename: true,
-        mimeType: true,
-        sizeBytes: true,
-        text: true,
-        textSource: true,
-      },
-    });
-    if (a)
-      return {
-        attachmentId: a.id,
-        filename: a.filename,
-        mimeType: a.mimeType,
-        sizeBytes: a.sizeBytes,
-        text: a.text,
-        source: a.textSource,
-      };
+    const a = await d.artifacts.findSource('lms', r.id);
+    if (a?.id === data.cache.attachmentId) return view(a);
   }
-  const max = d.maxFileBytes ?? 20 * 1024 * 1024;
-  if (data.size && data.size > max)
-    throw new ToolInputError(
-      `the file is ${(data.size / 1048576).toFixed(1)} MB, over the ${Math.round(max / 1048576)} MB limit`,
-    );
-  let file;
   try {
-    file = await d.client.download(data.fileRef!, max);
+    d.artifacts.assertSize(data.size);
+    let file;
+    try {
+      file = await d.client.download(data.fileRef!, d.artifacts.maxBytes);
+    } catch (e) {
+      if (e instanceof MoodleError)
+        throw new ToolInputError(`could not download it from the LMS: ${e.message}`);
+      throw e;
+    }
+    const a = await d.artifacts.put({
+      direction: 'IN',
+      source: 'lms',
+      sourceRef: r.id,
+      filename: data.filename || r.title,
+      mimeType: data.mimeType || file.mimeType || 'application/octet-stream',
+      data: file.data,
+      extract: true,
+    });
+    await d.prisma.academicRecord.update({
+      where: { id: r.id },
+      data: { data: { ...data, cache: { attachmentId: a.id, version } } },
+    });
+    return view(a);
   } catch (e) {
-    if (e instanceof MoodleError)
-      throw new ToolInputError(`could not download it from the LMS: ${e.message}`);
+    if (e instanceof ArtifactError) throw new ToolInputError(e.message);
     throw e;
   }
-  const filename = safeName(data.filename || r.title);
-  const mimeType = (data.mimeType || file.mimeType || 'application/octet-stream').slice(0, 120);
-  // Reading is deterministic and local; nothing in the file is ever executed.
-  const ex = await extractDocument(mimeType, filename, file.data).catch(() => null);
-  await evict(d, file.data.length);
-  const att = await d.prisma.attachment.create({
-    data: {
-      direction: 'IN',
-      filename,
-      mimeType,
-      sizeBytes: file.data.length,
-      sha256: createHash('sha256').update(file.data).digest('hex'),
-      data: new Uint8Array(file.data),
-      text: ex?.text ?? null,
-      textSource: `lms:${ex?.source ?? 'none'}`,
-    },
-    select: { id: true },
-  });
-  await d.prisma.academicRecord.update({
-    where: { id: r.id },
-    data: { data: { ...data, cache: { attachmentId: att.id, version } } },
-  });
-  return {
-    attachmentId: att.id,
-    filename,
-    mimeType,
-    sizeBytes: file.data.length,
-    text: ex?.text ?? null,
-    source: ex?.source ?? null,
-  };
-}
-
-/** Keep cached LMS files under the quota; never delete a file that is still waiting to be sent. */
-async function evict(d: LmsToolDeps, incoming: number) {
-  const quota = d.cacheBytes ?? 300 * 1024 * 1024;
-  const rows = await d.prisma.attachment.findMany({
-    where: { textSource: { startsWith: 'lms:' } },
-    select: { id: true, sizeBytes: true },
-    orderBy: { createdAt: 'desc' },
-  });
-  let total = incoming;
-  const drop: string[] = [];
-  for (const a of rows) {
-    total += a.sizeBytes;
-    if (total > quota) drop.push(a.id);
-  }
-  if (!drop.length) return;
-  const busy = new Set(
-    (
-      await d.prisma.channelOutbound.findMany({
-        where: { attachmentId: { in: drop }, status: { in: ['PENDING', 'SENDING'] } },
-        select: { attachmentId: true },
-      })
-    ).map((o) => o.attachmentId),
-  );
-  await d.prisma.attachment.deleteMany({
-    where: { id: { in: drop.filter((id) => !busy.has(id)) } },
-  });
 }
 
 /** The passages of a document that best match a question, with their page/slide reference. */

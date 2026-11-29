@@ -16,7 +16,12 @@ import {
   NOTIFY_SCHEDULE,
   PostgresNonceStore,
 } from '@alfred/database';
-import { AccountService, CredentialCipher, NotificationService } from '@alfred/integrations';
+import {
+  AccountService,
+  ArtifactStore,
+  CredentialCipher,
+  NotificationService,
+} from '@alfred/integrations';
 import {
   GmailApi,
   GoogleAccessTokens,
@@ -55,6 +60,16 @@ void missingWakeupTriggers(prisma).then(
     log.error({ missing: m }, 'wake-up triggers missing: consumers fall back to reconciliation'),
   () => undefined,
 );
+// Every stored file goes through one store: size limit, quota and retention apply to all of them.
+const artifacts = new ArtifactStore(prisma, {
+  maxBytes: env.ARTIFACT_MAX_MB * 1024 * 1024,
+  quotaBytes: env.ARTIFACT_QUOTA_MB * 1024 * 1024,
+  retentionDays: env.ARTIFACT_RETENTION_DAYS,
+});
+// shortcut: expired downloads are deleted at startup and on each new download, not at the exact expiry minute;
+// add a wakeable() on the earliest expiresAt if retention ever has to be exact.
+void artifacts.cleanup().catch((e) => log.warn({ err: String(e) }, 'artifact cleanup failed'));
+const outboundChanged = (ms: number) => events.next(NOTIFY_OUTBOUND, ms);
 const memory = new MemoryService(prisma, { embedder, onWarn: (m, c) => log.warn(c, m) });
 
 // Gmail: on only when Google OAuth is configured (env validation guarantees all-or-nothing).
@@ -78,6 +93,7 @@ if (g.GOOGLE_CLIENT_ID) {
     accounts,
     gmail: (accountId: string) => new GmailApi(() => tokens.get(accountId)),
     timezone: env.USER_TIMEZONE,
+    artifacts,
   };
   google = {
     tools,
@@ -99,6 +115,8 @@ const lms = lmsCfg.LMS_ENABLED
       timezone: env.USER_TIMEZONE,
       log,
       notifications: new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE }),
+      artifacts,
+      outboundChanged,
     })
   : undefined;
 
@@ -128,7 +146,8 @@ const s = createMcpHttpServer({
   assistant: {
     prisma,
     timezone: env.USER_TIMEZONE,
-    outboundChanged: (ms) => events.next(NOTIFY_OUTBOUND, ms),
+    outboundChanged,
+    artifacts,
     thirdParty: env.WHATSAPP_ALLOW_THIRD_PARTY
       ? { dailyLimit: env.WHATSAPP_THIRD_PARTY_DAILY_LIMIT }
       : undefined,

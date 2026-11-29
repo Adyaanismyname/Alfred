@@ -1,21 +1,53 @@
 # Implementation status
 
-_Last updated: capacity-aware routing (2026-11-29). Update this file at the end of every milestone._
+_Last updated: document retrieval and WhatsApp file delivery (2026-12-01). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
 ## Milestones
 
-| #   | Milestone                                               | State                                                       |
-| --- | ------------------------------------------------------- | ----------------------------------------------------------- |
-| 1   | Infrastructure and agent foundation                     | **Done**                                                    |
-| 2   | Persistence and background execution                    | **Done**, gaps listed below                                 |
-| 3   | **WhatsApp** as the only interface (no dashboard, ever) | 🟡 **built, never run on real WhatsApp**                    |
-| 4   | Gmail, Calendar, LMS integrations                       | 🟡 Gmail + LMS built (fakes only); Calendar ⬜              |
-| 5   | Claude coding subsystem + sandboxing                    | ⬜                                                          |
-| 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4 |
-| 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
-| 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
+| #   | Milestone                                               | State                                                          |
+| --- | ------------------------------------------------------- | -------------------------------------------------------------- |
+| 1   | Infrastructure and agent foundation                     | **Done**                                                       |
+| 2   | Persistence and background execution                    | **Done**, gaps listed below                                    |
+| 3   | **WhatsApp** as the only interface (no dashboard, ever) | 🟡 **built, never run on real WhatsApp**                       |
+| 4   | Gmail, Calendar, LMS integrations                       | 🟡 Gmail + LMS + file delivery built (fakes only); Calendar ⬜ |
+| 5   | Claude coding subsystem + sandboxing                    | ⬜                                                             |
+| 6   | Autonomous workflows / scheduling                       | 🟡 briefings + follow-ups built; sync workflows wait for M4    |
+| 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
+| 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
+
+## Document retrieval and WhatsApp file delivery (2026-12-01)
+
+🟡 **Tested with a fake Gmail, a fake Moodle, a fake WAHA and the fake transport, on real Postgres and real MCP. Not
+run against real Gmail, the real NUST LMS, real WAHA or a real model.**
+
+- **Artifact store** (`@alfred/integrations` `ArtifactStore`, migration `20261201100000_artifacts`): the existing
+  `attachments` table gains `source` (whatsapp | lms | gmail | generated), `sourceRef` and `expiresAt`. Bytes stay in
+  Postgres (persistent across deploys, in every backup). The WhatsApp inbox, LMS downloads, Gmail downloads and
+  `artifact_create` all write through it: size limit, type and extension from magic bytes, executables refused,
+  dedupe per source by SHA-256 + name, downloads expire `ARTIFACT_RETENTION_DAYS` after last use and are evicted LRU
+  under `ARTIFACT_QUOTA_MB`; owner uploads and reports are never evicted; nothing waiting to be sent is deleted.
+- **Gmail**: `gmail_list_attachments` (up to 10 emails, no bodies) and `gmail_get_attachments` (all or chosen parts,
+  reused if already copied; replaces the declared-but-unbuilt `gmail_get_attachment`). Nested MIME, inline parts,
+  nameless attachments, encoded names. `gmail.readonly` only. Fixed: search results always said `hasAttachments: false`
+  (metadata responses have no parts; `Content-Type: multipart/mixed` is now used).
+- **LMS**: `lms_send_document` takes up to 10 ids and reports per file; downloads go through the store.
+- **Delivery**: `artifact_send` and `lms_send_document` wait (NOTIFY, at most ~25 s) for the gateway and report each
+  file as sent / delivered / read / queued / failed. WAHA `message.ack` receipts are stored apart from acceptance
+  (`channel_outbound.delivery`, `deliveredAt`), never downgraded. A file given up on, or reported undelivered, gets a
+  chat message. File uploads to WAHA get a longer timeout (up to 115 s, under the 120 s crashed-send window).
+  WAHA pinned to `gows-2026.10.1` (file sending is in the free Core image only from 2026.6.1).
+- `attachment_list` filters by id, source and name and shows each file's last send outcome. Prompt line about files
+  updated (send the real file, never a link; say sent only when the result says so).
+- Tests: 20 new (544 total, all passing with Postgres and Redis): type sniffing and filenames, nested MIME, store
+  (dedupe, restart, size, quota/LRU, retention, busy files), Gmail tools (list, download all, reuse, unknown part,
+  oversized, expired sign-in, send), LMS multi-send, send waiting on a real NOTIFY, WAHA document body and receipts,
+  outbox receipts, failure notices, crash resend. Live scenario `L07-find-then-send` (dev) added, **not run**.
+- Limits: delivery is at-least-once (a crash between WAHA accepting a file and the row being marked sent re-sends it
+  after 2 minutes). Retention is enforced at startup and on each new download, not to the minute. A follow-up
+  "send it" after a search with several results gets only ids (no names, by design), so the model may look the file up
+  again. Baileys has no receipts. No document generation.
 
 ## Capacity-aware routing between Groq and Cloudflare (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
 
@@ -171,7 +203,7 @@ LIVE_ONLY=L01-whats-due,L02-instructions,L03-reminder-prefs,L04-grades-hidden,L0
 - Approval previews are wired (`previewTool`): the worker calls the read-only preview tool when a run pauses, and the
   WhatsApp prompt for an email shows recipients, subject and body (and warns if the draft changed).
 - Not yet: `GoogleOAuthService` itself is still untested (needs a fake token API), important-mail sync/classification,
-  attachments, labels/archive, Calendar. The model's use of these tools has not been measured with `pnpm eval:live`.
+  labels/archive, Calendar (attachments: see 2026-12-01). The model's use of these tools has not been measured with `pnpm eval:live`.
 
 ## Reply latency (2026-11-28)
 

@@ -2,6 +2,7 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { notifyHub, NOTIFY_OUTBOUND, type PrismaClient } from '@alfred/database';
+import { ArtifactStore } from '@alfred/integrations';
 import { createLogger } from '@alfred/observability';
 import { McpToolClient } from '@alfred/mcp-client';
 import { accountFor, defaultRegistry, issueGrant } from '@alfred/permissions';
@@ -22,7 +23,7 @@ dbDescribe('assistant tools over MCP (responsibilities, briefings, files)', () =
       allowedHosts: ['127.0.0.1'],
       defaultTimezone: 'Asia/Karachi',
       log: createLogger({ service: 't', level: 'silent' }),
-      assistant: { prisma, timezone: 'Asia/Karachi' },
+      assistant: { prisma, timezone: 'Asia/Karachi', artifacts: new ArtifactStore(prisma) },
     });
     const port = await new Promise<number>((r) =>
       srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),
@@ -103,13 +104,17 @@ dbDescribe('assistant tools over MCP (responsibilities, briefings, files)', () =
     expect((await call('artifact_create', { filename: 'run.exe', content: 'x' })).isError).toBe(
       true,
     );
-    await call('artifact_send', { id: made.id, caption: 'Here you go' });
-    await call('artifact_send', { id: made.id, caption: 'Here you go' });
+    // WhatsApp is not linked in this suite: queued at once (no waiting), and said so
+    const sent = (await call('artifact_send', { ids: [made.id], caption: 'Here you go' }))
+      .data as any;
+    expect(sent.files[0]).toMatchObject({ id: made.id, status: 'queued' });
+    expect(sent.files[0].error).toMatch(/not connected/);
+    await call('artifact_send', { ids: [made.id], caption: 'Here you go' });
     const out = await prisma.channelOutbound.findMany();
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ attachmentId: made.id, text: 'Here you go', status: 'PENDING' });
     expect(
-      (await call('artifact_send', { id: '00000000-0000-4000-8000-000000000000' })).isError,
+      (await call('artifact_send', { ids: ['00000000-0000-4000-8000-000000000000'] })).isError,
     ).toBe(true);
 
     const long = 'abcdefghij'.repeat(30);
@@ -160,6 +165,7 @@ dbDescribe('third-party messaging and demo gating', () => {
         timezone: 'Asia/Karachi',
         thirdParty: { dailyLimit: 2 },
         outboundChanged: (ms) => hub.next(NOTIFY_OUTBOUND, ms),
+        artifacts: new ArtifactStore(prisma),
       },
     });
     const port = await new Promise<number>((r) =>
@@ -241,6 +247,61 @@ dbDescribe('third-party messaging and demo gating', () => {
       timeoutMs: 5000,
     });
     expect(v.data).toMatchObject({ verified: true });
+  });
+
+  it('sending files waits for the gateway: accepted files say sent, a failed one says failed', async () => {
+    const mk = (filename: string) =>
+      prisma.attachment.create({
+        data: {
+          direction: 'IN',
+          source: 'gmail',
+          filename,
+          mimeType: 'application/pdf',
+          sizeBytes: 4,
+          sha256: filename,
+          data: new Uint8Array([37, 80, 68, 70]),
+        },
+      });
+    const [a, b] = [await mk('a.pdf'), await mk('b.pdf')];
+    // stand-in for the gateway: sends in queue order, the second upload fails for good
+    const gateway = (async () => {
+      for (let i = 0; i < 60; i++) {
+        const rows = await prisma.channelOutbound.findMany({ orderBy: { createdAt: 'asc' } });
+        if (rows.length === 2) {
+          await prisma.channelOutbound.update({
+            where: { id: rows[0]!.id },
+            data: { status: 'SENT', sentAt: new Date(), providerMessageId: 'p-a' },
+          });
+          await new Promise((r) => setTimeout(r, 150));
+          return prisma.channelOutbound.update({
+            where: { id: rows[1]!.id },
+            data: { status: 'FAILED', lastError: 'WAHA /api/sendFile failed with HTTP 413' },
+          });
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    })();
+    const t0 = Date.now();
+    const r = await client.callTool({
+      name: 'artifact_send',
+      args: { ids: [a.id, b.id], caption: 'Your files' },
+      correlationId: 'run-files',
+      timeoutMs: 20_000,
+    });
+    await gateway;
+    expect((r.data as any).files).toEqual([
+      { id: a.id, filename: 'a.pdf', status: 'sent', error: null },
+      {
+        id: b.id,
+        filename: 'b.pdf',
+        status: 'failed',
+        error: 'WAHA /api/sendFile failed with HTTP 413',
+      },
+    ]);
+    expect((r.data as any).ok).toBe(false); // the run's confirmation line then says it failed
+    expect(Date.now() - t0).toBeLessThan(10_000); // woken by NOTIFY, not by the timeout
+    const rows = await prisma.channelOutbound.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(rows.map((x) => x.text)).toEqual(['Your files', null]);
   });
 
   it('an approval for one recipient or text cannot be reused for another', async () => {

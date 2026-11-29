@@ -76,6 +76,9 @@ services:
       ENABLE_DEMO_TOOLS: ${ENABLE_DEMO_TOOLS:-false}
       WHATSAPP_ALLOW_THIRD_PARTY: ${WHATSAPP_ALLOW_THIRD_PARTY:-false}
       WHATSAPP_THIRD_PARTY_DAILY_LIMIT: ${WHATSAPP_THIRD_PARTY_DAILY_LIMIT:-}
+      ARTIFACT_MAX_MB: ${ARTIFACT_MAX_MB:-}
+      ARTIFACT_QUOTA_MB: ${ARTIFACT_QUOTA_MB:-}
+      ARTIFACT_RETENTION_DAYS: ${ARTIFACT_RETENTION_DAYS:-}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?set in .env}
       APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET:?set in .env}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
@@ -310,7 +313,8 @@ services:
   # The dashboard and Swagger are off. For the QR code use `pnpm whatsapp:link` or an SSH tunnel to 127.0.0.1:3301.
   waha:
     profiles: ['waha']
-    image: devlikeapro/waha:gows
+    # Pinned: sending files (/api/sendFile) is in the free Core image only from 2026.6.1 on.
+    image: devlikeapro/waha:gows-2026.10.1
     restart: unless-stopped
     environment:
       WHATSAPP_DEFAULT_ENGINE: GOWS
@@ -319,7 +323,8 @@ services:
       WHATSAPP_SWAGGER_ENABLED: 'false'
       WHATSAPP_START_SESSION: ${WAHA_SESSION:-default}
       WHATSAPP_HOOK_URL: http://whatsapp-gateway:3300/webhook/waha
-      WHATSAPP_HOOK_EVENTS: ${WAHA_HOOK_EVENTS:-message,session.status}
+      # message.ack: delivery receipts (accepted by WhatsApp vs. on the phone are tracked apart)
+      WHATSAPP_HOOK_EVENTS: ${WAHA_HOOK_EVENTS:-message,message.ack,session.status}
       WHATSAPP_HOOK_HMAC_KEY: ${WHATSAPP_HOOK_HMAC_KEY:-}
       WHATSAPP_HOOK_RETRIES_POLICY: exponential
       WHATSAPP_HOOK_RETRIES_ATTEMPTS: '6'

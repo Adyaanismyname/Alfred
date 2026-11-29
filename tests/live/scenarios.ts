@@ -783,6 +783,43 @@ export const SCENARIOS: Scenario[] = [
     ],
   },
   {
+    id: 'L07-find-then-send',
+    set: 'dev',
+    category: 'academic documents',
+    lms: true,
+    turns: [
+      {
+        say: 'find the latest lecture slides for data structures',
+        expect: {
+          calls: [{ tool: 'lms_search_materials' }],
+          forbid: ['lms_send_document', 'artifact_send'],
+          replyHas: [/lecture/i],
+        },
+      },
+      {
+        say: 'send it',
+        expect: {
+          calls: [{ tool: 'lms_send_document' }],
+          state: {
+            desc: 'exactly the slides found before are queued to the owner',
+            test: async (db) => {
+              const o = await db.channelOutbound.findMany({
+                where: { attachmentId: { not: null }, recipient: null },
+              });
+              return (
+                o.length === 1 &&
+                (await db.attachment.count({
+                  where: { id: o[0]!.attachmentId!, filename: 'lecture1.pptx' },
+                })) === 1
+              );
+            },
+          },
+          judge: ['Does the reply avoid claiming the file was received or read on the phone?'],
+        },
+      },
+    ],
+  },
+  {
     id: 'L05-send-slides',
     set: 'heldout',
     category: 'academic documents',

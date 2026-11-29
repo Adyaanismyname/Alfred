@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   earliest,
   wakeable,
@@ -6,6 +5,7 @@ import {
   type PrismaClient,
   type Wakeable,
 } from '@alfred/database';
+import { ArtifactError, ArtifactStore } from '@alfred/integrations';
 import type { Logger } from '@alfred/observability';
 import {
   ApprovalAlreadyDecidedError,
@@ -61,12 +61,14 @@ export class Inbox {
   private readonly channel: string;
   private readonly now: () => Date;
   private w: Wakeable | undefined;
+  private readonly artifacts: ArtifactStore;
   constructor(
     private readonly d: InboxDeps,
     private readonly o: InboxOptions,
   ) {
     this.channel = o.channel ?? 'whatsapp';
     this.now = d.now ?? (() => new Date());
+    this.artifacts = new ArtifactStore(d.prisma);
   }
 
   private selfIds(): Set<string> {
@@ -256,21 +258,23 @@ export class Inbox {
     textSource: string | undefined,
     caption: string | undefined,
   ): Promise<string> {
-    const a = await this.d.prisma.attachment.create({
-      data: {
+    try {
+      const a = await this.artifacts.put({
         direction: 'IN',
-        filename: filename.slice(0, 200),
+        source: 'whatsapp',
+        filename,
         mimeType: mimeType.slice(0, 100),
-        sizeBytes: data.byteLength,
-        sha256: createHash('sha256').update(data).digest('hex'),
-        data: new Uint8Array(data),
+        data,
         text,
         textSource,
         caption: caption || null,
-      },
-      select: { id: true },
-    });
-    return a.id;
+      });
+      return a.id;
+    } catch (e) {
+      if (e instanceof ArtifactError)
+        throw new UserFacing(`I could not keep that file: ${e.message}.`);
+      throw e;
+    }
   }
 
   /** A quoted message that Alfred itself sent is known exactly (what it said, and what it was about). */

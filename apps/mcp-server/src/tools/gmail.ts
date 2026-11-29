@@ -7,7 +7,13 @@ import {
   type ScheduledEmail,
   type Wakeable,
 } from '@alfred/database';
-import { AccountError, type AccountService, type NotificationService } from '@alfred/integrations';
+import {
+  AccountError,
+  ArtifactError,
+  type AccountService,
+  type ArtifactStore,
+  type NotificationService,
+} from '@alfred/integrations';
 import {
   attachmentsOf,
   buildRaw,
@@ -31,7 +37,11 @@ export interface GmailToolDeps {
   /** A Gmail client acting as the given (connected) account. */
   gmail: (accountId: string) => GmailApi;
   timezone: string;
+  /** Where downloaded attachments are kept (bytes never reach the model). */
+  artifacts: ArtifactStore;
 }
+
+const MAX_FILES = 10;
 
 const BODY_CHARS = 20_000;
 const THREAD_BODY_CHARS = 6_000;
@@ -102,6 +112,21 @@ function metaView(m: RawMessage, tz: string) {
 }
 
 const CATEGORIES = ['primary', 'updates', 'promotions', 'social', 'forums'] as const;
+
+const AttachmentOut = z.object({
+  part: z.string().describe('pass to gmail_get_attachments'),
+  filename: z.string(),
+  mimeType: z.string(),
+  size: z.number(),
+  inline: z.boolean().describe('an image embedded in the body (logo, signature)'),
+});
+const attachmentView = (a: ReturnType<typeof attachmentsOf>[number]) => ({
+  part: a.part,
+  filename: a.filename,
+  mimeType: a.mimeType,
+  size: a.size,
+  inline: a.inline,
+});
 
 const MetaOut = z.object({
   id: z.string(),
@@ -265,9 +290,7 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       cc: z.array(z.string()),
       body: z.string(),
       truncated: z.boolean(),
-      attachments: z.array(
-        z.object({ filename: z.string(), mimeType: z.string(), size: z.number() }),
-      ),
+      attachments: z.array(AttachmentOut),
     }),
     handler: async ({ account: label, messageId }) => {
       const a = await accountFor(d, label, 'gmail_read');
@@ -282,12 +305,155 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
         cc: parseMeta(m).cc.map(addr),
         body: clip(body, BODY_CHARS),
         truncated: body.length > BODY_CHARS,
-        attachments: attachmentsOf(m.payload).map(({ filename, mimeType, size }) => ({
-          filename,
-          mimeType,
-          size,
-        })),
+        attachments: attachmentsOf(m.payload).map(attachmentView),
       };
+    },
+  });
+
+  defineTool(server, deps, {
+    name: 'gmail_list_attachments',
+    title: 'List the files attached to emails',
+    input: z.object({
+      account,
+      messageIds: z.array(z.string().min(1).max(100)).min(1).max(MAX_FILES),
+    }),
+    output: z.object({
+      account: z.string(),
+      messages: z.array(
+        z.object({
+          messageId: z.string(),
+          from: z.string(),
+          subject: z.string(),
+          date: z.string(),
+          dateLocal: z.string(),
+          attachments: z.array(AttachmentOut),
+        }),
+      ),
+      notFound: z.array(z.string()),
+    }),
+    handler: async ({ account: label, messageIds }) => {
+      const a = await accountFor(d, label, 'gmail_read');
+      const api = d.gmail(a.id);
+      const found = await Promise.all(
+        [...new Set(messageIds)].map(async (id) => {
+          try {
+            return await gmailCall(api.getMessage(id, 'full'), id);
+          } catch (e) {
+            if (e instanceof ToolInputError && e.message === id) return id; // 404: listed as not found
+            throw e;
+          }
+        }),
+      );
+      return {
+        account: a.label,
+        messages: found.flatMap((m) => {
+          if (typeof m === 'string') return [];
+          const x = parseMeta(m);
+          return [
+            {
+              messageId: m.id,
+              from: addr(x.from),
+              subject: x.subject,
+              date: x.date.toISOString(),
+              dateLocal: formatLocal(x.date, tz),
+              attachments: attachmentsOf(m.payload).map(attachmentView),
+            },
+          ];
+        }),
+        notFound: found.filter((m): m is string => typeof m === 'string'),
+      };
+    },
+  });
+
+  defineTool(server, deps, {
+    name: 'gmail_get_attachments',
+    title: 'Download email attachments into Alfred’s file storage',
+    input: z.object({
+      account,
+      messageId: z.string().min(1).max(100),
+      parts: z
+        .array(z.string().min(1).max(40))
+        .min(1)
+        .max(MAX_FILES)
+        .optional()
+        .describe(
+          'which attachments (part from gmail_list_attachments); omit for every attached file',
+        ),
+    }),
+    output: z.object({
+      account: z.string(),
+      messageId: z.string(),
+      subject: z.string(),
+      files: z.array(
+        z.object({
+          id: z.string().describe('artifact id for artifact_send / attachment_read'),
+          part: z.string(),
+          filename: z.string(),
+          mimeType: z.string(),
+          sizeBytes: z.number(),
+          readable: z.boolean().describe('its text can be read with attachment_read'),
+        }),
+      ),
+      skipped: z.array(z.object({ part: z.string(), filename: z.string(), reason: z.string() })),
+    }),
+    handler: async ({ account: label, messageId, parts }) => {
+      const a = await accountFor(d, label, 'gmail_read');
+      const api = d.gmail(a.id);
+      const m = await gmailCall(api.getMessage(messageId, 'full'), `no message ${messageId}`);
+      const all = attachmentsOf(m.payload);
+      const unknown = (parts ?? []).filter((p) => !all.some((x) => x.part === p));
+      if (unknown.length)
+        throw new ToolInputError(
+          `no attachment part ${unknown.join(', ')} in this email; its parts are: ${all.map((x) => `${x.part} (${x.filename})`).join(', ') || 'none'}`,
+        );
+      const wanted = parts
+        ? all.filter((x) => parts.includes(x.part))
+        : all.filter((x) => !x.inline);
+      if (!wanted.length) throw new ToolInputError('this email has no attached files');
+      const files = [];
+      const skipped = [];
+      // One at a time: bounded memory, and a quota decision per file.
+      for (const att of wanted.slice(0, MAX_FILES)) {
+        const ref = `${m.id}/${att.part}`;
+        try {
+          let stored = await d.artifacts.findSource('gmail', ref);
+          if (!stored) {
+            d.artifacts.assertSize(att.size);
+            const b64 = att.attachmentId
+              ? (await gmailCall(api.getAttachment(m.id, att.attachmentId), 'attachment vanished'))
+                  .data
+              : att.data;
+            if (!b64) throw new ArtifactError('Gmail returned no content for it');
+            stored = await d.artifacts.put({
+              direction: 'IN',
+              source: 'gmail',
+              sourceRef: ref,
+              filename: att.filename,
+              mimeType: att.mimeType,
+              data: Buffer.from(b64, 'base64url'),
+              extract: true,
+            });
+          }
+          files.push({
+            id: stored.id,
+            part: att.part,
+            filename: stored.filename,
+            mimeType: stored.mimeType,
+            sizeBytes: stored.sizeBytes,
+            readable: stored.text !== null,
+          });
+        } catch (e) {
+          if (!(e instanceof ArtifactError) && !(e instanceof ToolInputError)) throw e;
+          skipped.push({ part: att.part, filename: att.filename, reason: e.message });
+        }
+      }
+      for (const att of wanted.slice(MAX_FILES))
+        skipped.push({
+          part: att.part,
+          filename: att.filename,
+          reason: `only ${MAX_FILES} per call`,
+        });
+      return { account: a.label, messageId: m.id, subject: parseMeta(m).subject, files, skipped };
     },
   });
 

@@ -44,10 +44,17 @@ export interface MessageMeta {
 }
 
 export interface AttachmentInfo {
-  attachmentId: string;
+  /** Stable reference within the message ("root" for a message that is itself the file). */
+  part: string;
+  /** Changes between fetches: use it right after reading the message, never store it. */
+  attachmentId: string | null;
+  /** Small parts carry their bytes inline (base64url) instead of an attachment id. */
+  data: string | null;
   filename: string;
   mimeType: string;
   size: number;
+  /** An image embedded in the body (logo, signature), not something the sender attached. */
+  inline: boolean;
 }
 
 export function header(p: RawPart | null | undefined, name: string): string | null {
@@ -89,19 +96,30 @@ export function parseAddresses(value: string | null | undefined): Address[] {
 const flat = (parts: RawPart[] | null | undefined): RawPart[] =>
   (parts ?? []).flatMap((p) => [p, ...flat(p.parts)]);
 
+/** Every attached file in a (nested) MIME tree, in document order. */
 export function attachmentsOf(payload: RawPart | null | undefined): AttachmentInfo[] {
-  return flat(payload ? [payload] : []).flatMap((p) =>
-    p.filename && p.body?.attachmentId
-      ? [
-          {
-            attachmentId: p.body.attachmentId,
-            filename: p.filename,
-            mimeType: p.mimeType ?? 'application/octet-stream',
-            size: p.body.size ?? 0,
-          },
-        ]
-      : [],
-  );
+  return flat(payload ? [payload] : []).flatMap((p) => {
+    const disposition = (header(p, 'Content-Disposition') ?? '').toLowerCase();
+    const mimeType = (p.mimeType ?? 'application/octet-stream').toLowerCase();
+    const bytes = p.body?.attachmentId || p.body?.data;
+    // a file has a name, or is explicitly an attachment (some senders omit the name)
+    if (!bytes || mimeType.startsWith('multipart/')) return [];
+    if (!p.filename && !disposition.startsWith('attachment')) return [];
+    const part = p.partId || 'root';
+    return [
+      {
+        part,
+        attachmentId: p.body?.attachmentId ?? null,
+        data: p.body?.attachmentId ? null : (p.body?.data ?? null),
+        filename: decodeHeader(p.filename || `attachment-${part}`),
+        mimeType,
+        size: p.body?.size ?? 0,
+        inline:
+          mimeType.startsWith('image/') &&
+          (disposition.startsWith('inline') || header(p, 'Content-ID') !== null),
+      },
+    ];
+  });
 }
 
 export function parseMeta(m: RawMessage): MessageMeta {
@@ -120,7 +138,10 @@ export function parseMeta(m: RawMessage): MessageMeta {
     snippet: m.snippet ?? '',
     labelIds,
     unread: labelIds.includes('UNREAD'),
-    hasAttachments: attachmentsOf(p).length > 0,
+    // metadata-format messages carry no parts: multipart/mixed is how a message with files is sent
+    hasAttachments:
+      attachmentsOf(p).some((a) => !a.inline) ||
+      /^multipart\/mixed/i.test(header(p, 'Content-Type') ?? ''),
     hasListUnsubscribe: header(p, 'List-Unsubscribe') !== null,
     messageIdHeader: header(p, 'Message-ID') ?? header(p, 'Message-Id'),
     references: header(p, 'References'),

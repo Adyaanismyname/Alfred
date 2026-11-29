@@ -586,6 +586,82 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
     });
   });
 
+  describe('documents', () => {
+    const store = (filename: string, bytes: Uint8Array, mimeType = 'application/pdf') =>
+      prisma.attachment.create({
+        data: {
+          direction: 'IN',
+          source: 'lms',
+          filename,
+          mimeType,
+          sizeBytes: bytes.byteLength,
+          sha256: 'x',
+          data: bytes,
+        },
+      });
+
+    it('sends the real bytes with name and type, and keeps acceptance apart from delivery', async () => {
+      const bytes = new TextEncoder().encode(PDF);
+      const a = await store('Lecture 12.pdf', bytes);
+      await ch.outbox.enqueueFile('doc1', a.id, 'Spark Streaming', { kind: 'report' });
+      await drain();
+      expect(tx.sent[0]!.file).toMatchObject({
+        filename: 'Lecture 12.pdf',
+        mimetype: 'application/pdf',
+      });
+      expect(Buffer.from(tx.sent[0]!.file!.data).equals(Buffer.from(bytes))).toBe(true);
+      const row = () => prisma.channelOutbound.findUniqueOrThrow({ where: { dedupeKey: 'doc1' } });
+      expect(await row()).toMatchObject({ status: 'SENT', delivery: null, deliveredAt: null });
+      await ch.outbox.recordReceipt(`true_${OWNER}@c.us_${tx.sent[0]!.id}`, 'read');
+      const read = await row();
+      expect(read).toMatchObject({ delivery: 'read' });
+      expect(read.deliveredAt).toBeInstanceOf(Date);
+      await ch.outbox.recordReceipt(tx.sent[0]!.id, 'delivered'); // late, out of order: no downgrade
+      await ch.outbox.recordReceipt(tx.sent[0]!.id, 'failed');
+      expect((await row()).delivery).toBe('read');
+    });
+
+    it('tells the owner when a file could not be sent or was reported undelivered', async () => {
+      build({ outbox: { minGapMs: 0, jitterMs: 0, maxAttempts: 1 } });
+      const a = await store('outline.pdf', new TextEncoder().encode(PDF));
+      await ch.outbox.enqueueFile('doc2', a.id, undefined, { kind: 'report' });
+      tx.failNext = 1;
+      expect(await ch.outbox.tick()).toBe('failed');
+      await ch.outbox.enqueueFile('doc3', a.id, undefined, { kind: 'report' });
+      await drain();
+      const sent = tx.sent.find((x) => x.file)!;
+      await ch.outbox.recordReceipt(sent.id, 'failed');
+      await drain();
+      const notices = tx.sent.filter((x) => !x.file).map((x) => x.text);
+      expect(notices).toEqual([
+        "I couldn't send outline.pdf on WhatsApp (simulated send failure).",
+        "I couldn't send outline.pdf on WhatsApp (WhatsApp reported that it was not delivered).",
+      ]);
+      // a repeated receipt does not repeat the notice
+      await ch.outbox.recordReceipt(sent.id, 'failed');
+      expect(
+        await prisma.channelOutbound.count({ where: { dedupeKey: { startsWith: 'filefail:' } } }),
+      ).toBe(2);
+    });
+
+    it('resends a file whose send was cut off by a crash (at-least-once), after the 2-minute window', async () => {
+      const a = await store('lab.pdf', new TextEncoder().encode(PDF));
+      await ch.outbox.enqueueFile('doc4', a.id, undefined, { kind: 'report' });
+      await prisma.channelOutbound.update({
+        where: { dedupeKey: 'doc4' },
+        data: { status: 'SENDING', availableAt: new Date(Date.now() - 60_000) },
+      });
+      build(); // a restarted gateway
+      expect(await ch.outbox.tick()).toBe('idle'); // still possibly in flight elsewhere: not touched
+      await prisma.channelOutbound.update({
+        where: { dedupeKey: 'doc4' },
+        data: { availableAt: new Date(Date.now() - 121_000) },
+      });
+      await drain();
+      expect(tx.sent.map((x) => x.file?.filename)).toEqual(['lab.pdf']);
+    });
+  });
+
   describe('crash safety', () => {
     it('fails a message stuck mid-processing loudly, and re-queues a batch that never became a run', async () => {
       await prisma.channelMessage.create({
