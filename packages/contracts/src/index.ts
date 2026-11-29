@@ -47,6 +47,8 @@ export const ToolPolicy = z.object({
    * output is our own (never untrusted content).
    */
   directAnswer: z.boolean().optional(),
+  /** Offered to the model from the start in catalog mode (for tools too small to be worth loading). */
+  alwaysOffered: z.boolean().optional(),
   timeoutMs: z.number().int().positive(),
   retry: z.object({ maxAttempts: z.number().int().min(1), backoffMs: z.number().int().min(0) }),
   idempotency: z.enum(['naturally_idempotent', 'key_required', 'not_idempotent']),

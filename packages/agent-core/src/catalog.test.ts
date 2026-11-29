@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { defaultRegistry } from '@alfred/permissions';
-import { buildCatalog, fitToolCache, toolTokens, validCachedTools } from './catalog.js';
+import {
+  buildCatalog,
+  fitToolCache,
+  toolTokens,
+  USE_TOOLS_DEF,
+  validCachedTools,
+} from './catalog.js';
 
 const def = (name: string, description = 'does a thing') => ({
   name,
@@ -12,7 +18,7 @@ const one = toolTokens(def('a'));
 
 describe('tool catalog', () => {
   const line = (name: string, description: string) =>
-    buildCatalog([{ name, description }]).split('\n')[1];
+    buildCatalog([{ name, description }]).split('\n').at(-1)!;
 
   it('does not end a description at "e.g." or "i.e."', () => {
     expect(line('a', 'List programs (e.g. gh, i.e. GitHub): versions. More.')).toBe(
@@ -22,6 +28,15 @@ describe('tool catalog', () => {
 
   it('keeps each line short: every request carries all of them', () => {
     expect(line('a', 'x'.repeat(300))).toHaveLength('- a: '.length + 100);
+  });
+
+  it('says that a listed tool is not yet callable, and never that loading is free', () => {
+    const intro = buildCatalog([]);
+    expect(intro).toMatch(/not a callable function/);
+    expect(intro).toMatch(
+      /Where an action needs their approval, calling its tool is what asks them/,
+    );
+    expect(`${intro} ${USE_TOOLS_DEF.description}`).not.toMatch(/free|cost nothing|All of these/i);
   });
 
   it('says in one line that GitHub can be looked into', () => {

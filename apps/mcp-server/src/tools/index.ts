@@ -79,7 +79,7 @@ export function registerTools(
       },
     });
 
-  // ---- deterministic helpers: the model must not do arithmetic or date maths itself
+  // ---- deterministic helpers for arithmetic and date maths
   defineTool(server, deps, {
     name: 'util_calculate',
     title: 'Calculator',

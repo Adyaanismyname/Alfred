@@ -228,18 +228,18 @@ export const integrationDefs: ToolDef[] = [
   ),
 ];
 
-/** Deterministic helpers: the model must delegate arithmetic and date maths instead of doing it "in its head". */
+/** Deterministic helpers for arithmetic and date maths. */
 export const utilityDefs: ToolDef[] = [
   read(
     'util_calculate',
-    'Exact arithmetic (+ - * / % ^, parentheses, sqrt, round, min, max, abs). Use it for every calculation. ' +
+    'Exact arithmetic (+ - * / % ^, parentheses, sqrt, round, min, max, abs). ' +
       'response_mode "direct": the owner just asked for this calculation and the result is the whole reply; it is sent to them as is and you get no further turn. ' +
       '"continue" (default): you need the result to reason further, compare, combine it with other data or phrase a reply.',
-    { directAnswer: true },
+    { directAnswer: true, alwaysOffered: true },
   ),
   read(
     'util_date_math',
-    'Date maths in a timezone: add days/hours/minutes, difference between two instants, weekday. Use it for every date or deadline calculation.',
+    'Date maths in a timezone: add days/hours/minutes, difference between two instants, weekday.',
   ),
   // ---- personal assistant state (Alfred's own data; never touches an outside system)
   internal(
