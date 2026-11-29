@@ -25,7 +25,7 @@ export class SentIds {
 }
 
 export interface OutboxOptions {
-  /** Minimum pause between two sends. Bursts are what WhatsApp's abuse systems notice. */
+  /** Pause between two sends: minGapMs plus up to jitterMs. Bursts are what WhatsApp's abuse systems notice. */
   minGapMs?: number;
   jitterMs?: number;
   perMinute?: number;
@@ -145,7 +145,7 @@ export class Outbox {
     });
     const ready = Math.max(
       head.availableAt.getTime(),
-      this.lastSendAt + (this.o.minGapMs ?? 1500),
+      this.lastSendAt + (this.o.minGapMs ?? 1000),
       budget?.sentAt ? budget.sentAt.getTime() + 60_000 : 0,
     );
     return earliest(new Date(ready), crashed);
@@ -160,7 +160,7 @@ export class Outbox {
       where: { status: 'SENDING', availableAt: { lt: new Date(now.getTime() - 120_000) } },
       data: { status: 'PENDING' },
     });
-    if (now.getTime() - this.lastSendAt < (this.o.minGapMs ?? 1500)) return 'waiting';
+    if (now.getTime() - this.lastSendAt < (this.o.minGapMs ?? 1000)) return 'waiting';
     const recent = await this.d.prisma.channelOutbound.count({
       where: { status: 'SENT', sentAt: { gt: new Date(now.getTime() - 60_000) } },
     });
@@ -180,7 +180,7 @@ export class Outbox {
     if (claimed.count !== 1) return 'idle';
 
     this.lastSendAt =
-      now.getTime() + Math.floor((this.d.random ?? Math.random)() * (this.o.jitterMs ?? 800));
+      now.getTime() + Math.floor((this.d.random ?? Math.random)() * (this.o.jitterMs ?? 500));
     try {
       const chat = await this.d.chatId();
       const sent = await this.deliver(row, chat);

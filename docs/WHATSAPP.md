@@ -22,7 +22,7 @@ options below.
 - **Linked devices expire.** WhatsApp logs a linked device out if the primary phone stays offline for roughly two weeks.
   Your phone and laptop may be off for days; the VPS keeps running. Open WhatsApp on the phone at least every week or two.
 - **Where it can hurt you least.** Alfred only ever sends messages to _you_ (the outbox has no other recipient), never to
-  groups or new numbers, paces sends (1.5 s minimum gap plus jitter, at most 20 a minute) and shows "typing". That is
+  groups or new numbers, paces sends (1 to 1.5 s between two messages, at most 20 a minute) and shows "typing". That is
   ordinary human-assistant behaviour and avoids the patterns abuse systems look for. It does not make the risk zero.
 
 ### Choosing a provider
@@ -50,7 +50,7 @@ only devices you recognise are listed.
 | Capability                                   | State                                                                                                                                                                                                                                                                     |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Natural text, no slash commands              | ✅ tested: everything you write reaches the agent as a request, except a bare yes/no answering an approval                                                                                                                                                                |
-| Several quick messages become one request    | ✅ durable buffer in Postgres (survives restarts); acts after `WHATSAPP_QUIET_MS` (default 2 s) of silence, at most 20 s after the first message                                                                                                                          |
+| Several quick messages become one request    | ✅ durable buffer in Postgres (survives restarts); off by default; set `WHATSAPP_QUIET_MS` to act only after that much silence (at most 20 s after the first message)                                                                                                     |
 | Quoted messages                              | ✅ if you reply to something Alfred sent, it is given exactly what it said; otherwise the quoted text WhatsApp provides                                                                                                                                                   |
 | Voice notes in                               | ✅ transcribed with Groq speech-to-text (`GROQ_STT_MODEL`), flagged to the agent as a transcript, stored. Not tested against real Groq audio                                                                                                                              |
 | Voice replies out (optional)                 | 🟡 `WHATSAPP_VOICE_REPLIES=when_voice` or `always`, via Groq text-to-speech (`GROQ_TTS_MODEL`, `GROQ_TTS_VOICE`). Sent as an audio file (WAV), not a push-to-talk voice note; short replies only (600 characters); falls back to text on any failure                      |

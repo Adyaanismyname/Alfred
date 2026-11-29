@@ -158,6 +158,22 @@ dbDescribe('WhatsApp channel (database-backed)', () => {
       expect(rs[0]!.profile).toBe('chat'); // conversation runs on the chat model
     });
 
+    it('acts on a message at once, and keeps 1 to 1.5 s between its own sends', async () => {
+      build({ quietMs: undefined, maxWaitMs: undefined, outbox: undefined });
+      await ch.inbox.receive(msg('hello', { timestampMs: Date.now() }));
+      // a few ms of database/app clock difference is allowed for, as the inbox timer does
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await ch.inbox.flush()).toBe(1);
+      await ch.outbox.enqueueText('a', 'one', { kind: 'reply' });
+      await ch.outbox.enqueueText('b', 'two', { kind: 'reply' });
+      const before = Date.now();
+      expect(await ch.outbox.tick()).toBe('sent');
+      expect(await ch.outbox.tick()).toBe('waiting');
+      const next = (await ch.outbox.nextDueAt())!.getTime();
+      expect(next - before).toBeGreaterThanOrEqual(1000);
+      expect(next - Date.now()).toBeLessThanOrEqual(1500);
+    });
+
     it('merges consecutive messages into one request', async () => {
       await ch.inbox.receive(msg('send Bob the report'));
       await ch.inbox.receive(msg('the blue one'));
