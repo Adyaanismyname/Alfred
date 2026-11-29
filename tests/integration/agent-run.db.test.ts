@@ -695,6 +695,7 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
       'assistant',
       'tool',
     ]);
+    expect(second.requests[0]!.tools).toEqual(first.requests[0]!.tools);
     // its side-effecting call still waits for the owner
     expect((await taskOf(s.taskId)).status).toBe('WAITING_APPROVAL');
     expect(mcp.outbox.items).toHaveLength(0);

@@ -53,10 +53,12 @@ export const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const msToUtcMidnight = (ms: number) => 86_400_000 - (ms % 86_400_000);
 
 export interface NeuronBudgetOptions {
-  /** `provider:model`, the usage store's key. */
+  /** The usage store's key for the allowance. Every model drawing on the same account uses the same one. */
   route: string;
   /** Neurons this process family may spend per UTC day. */
   limit: number;
+  /** This model may only spend while the day's total is within this share of `limit` (default 1: all of it). */
+  share?: number;
   /** Share of `limit` background calls must leave for the owner's requests. */
   reserve?: number;
   neuronsPerMInput: number;
@@ -96,9 +98,8 @@ export class NeuronBudgetProvider implements LlmProvider {
   }
 
   private cap(priority: 'interactive' | 'background') {
-    return priority === 'background'
-      ? Math.floor(this.o.limit * (1 - (this.o.reserve ?? 0.3)))
-      : this.o.limit;
+    const mine = priority === 'background' ? 1 - (this.o.reserve ?? 0.3) : 1;
+    return Math.floor(this.o.limit * Math.min(mine, this.o.share ?? 1));
   }
 
   async hasRoom(req: LlmRequest, priority: 'interactive' | 'background'): Promise<boolean> {

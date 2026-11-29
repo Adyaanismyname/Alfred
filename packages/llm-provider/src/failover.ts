@@ -98,7 +98,10 @@ export class FailoverProvider implements LlmProvider {
         }
       : opts;
 
-    const views = await Promise.all(this.routes.map((r) => this.view(r, req, priority)));
+    // two routes can be one model for this profile (the fast profile may already use the second one): ask it once
+    const ids = this.routes.map((r) => this.id(r, req));
+    const routes = this.routes.filter((_, i) => ids.indexOf(ids[i]!) === i);
+    const views = await Promise.all(routes.map((r) => this.view(r, req, priority)));
     const considered: Routing['considered'] = views.map((v) => ({
       route: this.id(v.route, req),
       ...(Number.isFinite(v.waitMs) ? { waitMs: v.waitMs } : {}),
@@ -152,7 +155,7 @@ export class FailoverProvider implements LlmProvider {
         waiting.push({ i, delay: v.waitMs });
         const reason =
           v.limit === 'cooldown' || v.limit === 'too_large' ? v.limit : ('capacity' as const);
-        if (this.routes.length > 1) await skip(i, reason, v.limit);
+        if (views.length > 1) await skip(i, reason, v.limit);
         continue;
       }
       try {
@@ -166,9 +169,10 @@ export class FailoverProvider implements LlmProvider {
           await skip(i, 'capacity');
           continue;
         }
-        // The first provider rejecting a request is usually the model's own malformed tool call: the agent loop
-        // recovers from that. "Too large" (413), or any other provider rejecting it, is worth another provider.
-        if (e.kind === 'bad_request' && e.opts.status !== 413 && i === 0) throw e;
+        // The first provider (any of its models) rejecting a request is usually the model's own malformed tool call:
+        // the agent loop recovers from that. "Too large" (413), or another provider rejecting it, moves on.
+        const primary = v.route.provider === this.name;
+        if (e.kind === 'bad_request' && e.opts.status !== 413 && primary) throw e;
         errors.push(e);
         if (i < views.length - 1) await skip(i, e.kind);
         else considered[i]!.skipped = e.kind;

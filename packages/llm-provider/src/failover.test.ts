@@ -103,6 +103,29 @@ describe('provider failover', () => {
     });
   });
 
+  it('a second model of the first provider takes over, and its rejected call still goes to the agent loop', async () => {
+    const w = world();
+    const big = w.route('groq', () => 'limited');
+    const small = Object.assign(
+      w.route('groq', () => 'malformed'),
+      { model: () => 's' },
+    );
+    const other = w.route('cloudflare', () => 'ok');
+    await expect(w.router([big, small, other]).chat(req)).rejects.toMatchObject({
+      kind: 'bad_request',
+    });
+    expect([big.p.calls, small.p.calls, other.p.calls]).toEqual([1, 1, 0]);
+  });
+
+  it('asks a model once when two routes resolve to it', async () => {
+    const w = world();
+    const a = w.route('groq', () => 'down');
+    const same = w.route('groq', () => 'ok');
+    const b = w.route('cloudflare', () => 'ok');
+    expect((await w.router([a, same, b]).chat(req)).provider).toBe('cloudflare');
+    expect(same.p.calls).toBe(0);
+  });
+
   it('skips a provider whose reported budget cannot fit the input until it resets', async () => {
     const w = world();
     const a = w.route('groq', () => 'ok');
@@ -435,6 +458,32 @@ describe('daily neuron allowance', () => {
       .chat(req)
       .catch(() => undefined);
     expect(await used(store)).toBe(500);
+  });
+
+  it.each([3036, 4006])('stops for the day when Cloudflare answers %i', async (code) => {
+    const store = new InMemoryUsageStore();
+    const spent = cloudflareProvider({
+      accountId: 'a',
+      apiToken: 't',
+      model: 'm',
+      fetch: async () => Response.json({ errors: [{ code, message: 'used up' }] }, { status: 429 }),
+    });
+    const p = new NeuronBudgetProvider(spent, store, opts);
+    await expect(p.chat(req)).rejects.toMatchObject({ kind: 'rate_limit' });
+    expect(await used(store)).toBe(500);
+    expect(await p.hasRoom(req, 'interactive')).toBe(false);
+  });
+
+  it('lets a model with a share spend only while the day total is within it', async () => {
+    const store = new InMemoryUsageStore();
+    const half = new NeuronBudgetProvider(answer(), store, { ...opts, share: 0.5 });
+    const day = '2026-11-29';
+    await store.add(opts.route, day, { neurons: 250 }); // half of the limit of 500
+    expect(await half.hasRoom(req, 'interactive')).toBe(false);
+    await expect(half.chat(req)).rejects.toMatchObject({ opts: { code: 'quota' } });
+    expect(await new NeuronBudgetProvider(answer(), store, opts).hasRoom(req, 'interactive')).toBe(
+      true,
+    );
   });
 
   it('fails closed when the counter is unreachable', async () => {

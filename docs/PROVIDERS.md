@@ -1,8 +1,16 @@
 # Inference providers and capacity routing
 
-**GPT-OSS-120B on both Groq and Cloudflare Workers AI.** Each model call (not each run) is routed on its own: Groq
-whenever it has capacity, because it is much faster; Cloudflare when a request does not fit Groq, when waiting for Groq
-would be slower, or when Groq fails. It is arithmetic only: no model decides, and no message text is looked at.
+**GPT-OSS-120B and 20B on Groq and Cloudflare Workers AI.** Each model call (not each run) is routed on its own, to
+the first of these that has room:
+
+1. **Groq 120B.**
+2. **Groq 20B** (`GROQ_MODEL_FALLBACK`): as soon as the 120B would need noticeably longer. Groq limits each model
+   separately.
+3. **Cloudflare 120B**: while today's Cloudflare spend is within `CLOUDFLARE_LARGE_MODEL_SHARE` (half) of the budget.
+4. **Cloudflare 20B** (`CLOUDFLARE_MODEL_SMALL`): for the rest of the allowance; it costs about 55% as many neurons.
+
+The two second models are optional; without them the order is Groq, then Cloudflare. It is arithmetic only: no model
+decides, and no message text is looked at.
 
 **Status:** built and tested with fakes, real Postgres and real Redis, and a simulated benchmark. **The routing has not
 been run against the real providers.**
@@ -14,18 +22,19 @@ been run against the real providers.**
    moving average of real replies, 400 to start, never above the request's limit).
 2. **Capacity.** Groq: four continuously refilling budgets per model (requests and tokens, per minute and per day) kept
    in Redis. Per-minute tokens and daily requests are overwritten by Groq's response headers, less the calls still in
-   flight; Groq sends no header for the other two, so those are Alfred's own count. Cloudflare: the daily neuron budget.
-3. **Choose.** Providers are preferred in configured order. Waiting `w` for Groq is accepted while
-   `w + Groq's latency <= Cloudflare's wait + latency + LLM_ROUTING_PREFER_PRIMARY_MS` (latencies are moving averages
-   of real calls). A background call waits for Groq up to `LLM_ROUTING_BACKGROUND_MAX_WAIT_MS`, keeping Cloudflare for
-   you.
+   flight; Groq sends no header for the other two, so those are Alfred's own count. Cloudflare: one daily neuron budget
+   for the account, shared by its models.
+3. **Choose.** Routes are preferred in the order above. Waiting `w` for a route is accepted while
+   `w + its latency <= the best later route's wait + latency + LLM_ROUTING_PREFER_PRIMARY_MS` (latencies are moving
+   averages of real calls). A background call waits for an earlier route up to
+   `LLM_ROUTING_BACKGROUND_MAX_WAIT_MS`, keeping the later ones for you.
 4. **Book** the capacity atomically before sending, so concurrent calls cannot spend the same tokens. If another call
    got there first, the next route takes it. An interactive call may book ahead and queue; a background call never
    does, and leaves `LLM_BACKGROUND_RESERVE` (30%) of every budget and of the neurons untouched.
 5. **Settle** from the response: real usage replaces the estimate. Cached input is credited only when the provider
    reports it, never predicted. A refused call is given back; after a timeout or broken connection the booking stands.
 
-| Why the preferred provider is passed over                  | What happens                                           |
+| Why a route is passed over                                 | What happens                                           |
 | ---------------------------------------------------------- | ------------------------------------------------------ |
 | Its wait beats the allowance above                         | next provider, at once                                 |
 | Request larger than a minute's tokens (or the set maximum) | next provider                                          |
@@ -33,8 +42,8 @@ been run against the real providers.**
 | 5xx, timeout, connection, auth                             | next provider; breaker 15 s, doubling to 5 min         |
 | Empty reply, or a tool call without a name or JSON object  | next provider (a failed inference); no breaker         |
 | Request too large (413)                                    | next provider                                          |
-| Other rejected request on the primary                      | not switched: the agent loop tells the model to fix it |
-| Cloudflare's daily budget cannot cover it                  | skipped until 00:00 UTC                                |
+| Other rejected request on either Groq model                | not switched: the agent loop tells the model to fix it |
+| Cloudflare's daily budget (or the model's share) is spent  | skipped until 00:00 UTC                                |
 
 If no provider can take the call within `LLM_ROUTING_MAX_WAIT_MS` (20 s), the call is refused at once: a chat message
 gets the "Nothing's broken" reply and background runs are retried later.
@@ -42,6 +51,10 @@ gets the "Nothing's broken" reply and background runs are retried later.
 Only the inference call is repeated. The whole conversation travels with every request, so a run can change provider
 midway; tool execution, approvals and the journal are untouched. Tool-call ids that repeat are renamed. Nothing
 switches after text has been streamed.
+
+Between models and providers, each request carries the same messages, tool calls, results and loaded tool definitions
+in the same wire format. A change the run already made (same tool, same arguments) is refused if asked for again, also
+after an approval pause. The models' private reasoning is not carried from one call to the next, on any route.
 
 The code: `gate.ts` (estimate and capacity), `failover.ts` (router), `quota.ts` (neurons), `openai.ts` and
 `cloudflare.ts` in `packages/llm-provider`; Redis state in `packages/task-engine/src/rate-store.ts`; wiring in
@@ -60,6 +73,7 @@ The code: `gate.ts` (estimate and capacity), `failover.ts` (router), `quota.ts` 
 | `GROQ_EXPECTED_LATENCY_MS`               | 1000                      | Until measured                                                                    |
 | `CLOUDFLARE_EXPECTED_LATENCY_MS`         | 4000                      | Until measured                                                                    |
 | `CLOUDFLARE_DAILY_NEURON_BUDGET`         | 9000                      | Never above 10000 in free-only mode                                               |
+| `CLOUDFLARE_LARGE_MODEL_SHARE`           | 0.5                       | Budget share the 120B may use when a second model is set. Lower = more calls.     |
 
 `LLM_PROVIDER_TOOLS` is ignored (a startup warning says so).
 
@@ -80,9 +94,11 @@ no reliably "non-private" request, so Cloudflare receives **nothing** unless `CL
   only 70% (`LLM_BACKGROUND_RESERVE`).
 - `LLM_FREE_ONLY=true` refuses a budget above 10,000. It cannot control your Groq plan: on a paid Groq plan, Groq
   bills as usual.
-- **Capacity, as arithmetic.** A call of 5,000 input and 250 output tokens (typical in production) is about 176
-  neurons on Cloudflare, so **about 50 a day**; Groq's 200,000 daily tokens are **about 38** more. Requests above
-  Groq's 8,000 tokens a minute can only go to Cloudflare. Smaller prompts are the only way to get more for free.
+- **Capacity, as arithmetic**, for a call of 6,400 input and 250 output tokens (the 2026-11-29 production average):
+  about 220 neurons on the Cloudflare 120B or 125 on the 20B, so a 9,000 budget split in half is **about 55 a day**.
+  Groq's 200,000 daily tokens are about 30 calls per model, **about 60** with both, at most one a minute per model.
+  Requests above Groq's 8,000 tokens a minute can only go to Cloudflare. Smaller prompts are the only way to get more
+  for free.
 
 ## Setup (Dokploy)
 
@@ -100,7 +116,13 @@ CLOUDFLARE_API_TOKEN=
 CLOUDFLARE_MODEL_CHAT=@cf/openai/gpt-oss-120b
 CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS=31818
 CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS=68182
+CLOUDFLARE_MODEL_SMALL=@cf/openai/gpt-oss-20b
+CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS=18182
+CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS=27273
 CLOUDFLARE_DAILY_NEURON_BUDGET=9000
+GROQ_MODEL_FALLBACK=openai/gpt-oss-20b
+GROQ_PRICE_FALLBACK_INPUT_PER_MTOK=0.075
+GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK=0.30
 GROQ_MODEL_FAST=openai/gpt-oss-120b
 GROQ_MODEL_REASONING=openai/gpt-oss-120b
 GROQ_MODEL_CHAT=openai/gpt-oss-120b
@@ -123,18 +145,24 @@ Keep your other `GROQ_*` variables. The worker logs `inference ready` with the p
 wire; providers, clock, latencies, prompt sizes and reply sizes are assumptions written at the top of the file. The
 scripted "model" always answers correctly, so success means the calls got through.
 
-| Ordinary day, 30 messages    | Succeeded | Turn p50 / p95 (s) | Waited (s) | Groq tokens | Neurons |
-| ---------------------------- | --------- | ------------------ | ---------- | ----------- | ------- |
-| Groq only                    | 5         | 7.3 / 7.4          | 361        | 143,654     | 0       |
-| Groq only, waits up to 2 min | 25        | 54.2 / 101.7       | 1258       | 267,446     | 0       |
-| Cloudflare only              | 21        | 7.3 / 9.8          | 23         | 0           | 8840    |
-| Routed (default)             | 29        | 6.8 / 9.8          | 21         | 95,153      | 8684    |
-| Routed, prefers Groq 10 s    | 30        | 7.5 / 15.8         | 95         | 121,231     | 8128    |
-| Routed, prefers Groq 20 s    | 30        | 18.1 / 22.6        | 284        | 143,654     | 7416    |
+| Ordinary day, 30 messages | Succeeded | Turn p50 / p95 (s) | Waited (s) | Groq tokens | Neurons |
+| ------------------------- | --------- | ------------------ | ---------- | ----------- | ------- |
+| Groq 120B only            | 5         | 7.3 / 7.4          | 361        | 143,659     | 0       |
+| Cloudflare 120B only      | 21        | 7.3 / 9.8          | 23         | 0           | 8839    |
+| 120B on both              | 29        | 6.8 / 9.8          | 21         | 95,156      | 8682    |
+| 120B + 20B, share 0.5     | 30        | 5.5 / 9.8          | 16         | 194,560     | 5074    |
+| 120B + 20B, share 0       | 30        | 5.5 / 9.8          | 16         | 194,560     | 3160    |
+| 120B + 20B, share 1       | 30        | 5.5 / 9.8          | 16         | 194,560     | 5652    |
 
-On a heavy day (108 messages, far above both free allowances): Groq only 11, Groq with long waits 19, Cloudflare only
-19, routed 39 (38 and 39 with longer preference). Turn times count successful turns only. Groq token totals exceed
-200,000 where the simulated daily budget refilled during the day.
+| Heavy day, 108 messages | Succeeded | Turn p50 / p95 (s) | Waited (s) | Groq tokens | Neurons |
+| ----------------------- | --------- | ------------------ | ---------- | ----------- | ------- |
+| 120B on both            | 37        | 7.2 / 18.6         | 219        | 242,580     | 8831    |
+| 120B + 20B, share 0.5   | 72        | 2.1 / 9.8          | 71         | 487,411     | 8930    |
+| 120B + 20B, share 0     | 79        | 2.1 / 9.8          | 17         | 486,460     | 8924    |
+| 120B + 20B, share 1     | 64        | 2.0 / 9.8          | 126        | 484,367     | 8864    |
+
+The 20B is assumed to be as slow as the 120B. Answer quality is not simulated. Turn times count successful turns only.
+Groq token totals exceed the daily limit where the simulated budget refilled during the day.
 
 **Real providers** (not yet run). Three runs of the same multi-turn scenarios, a few minutes apart. They spend the same
 daily allowances as live Alfred, and fail more often if you have used much of them.
@@ -159,12 +187,14 @@ CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS=68182 pnpm eval:providers
 
 ## Known limitations
 
+- The 20B is a weaker model: how often it fails Alfred's tasks has not been measured (`pnpm eval:live`).
+- Diagnostics show neurons used and remaining on the `cloudflare` row; per-model neurons are in `routing`.
 - Groq's per-minute refill matches response headers seen in production. That its **daily** token limit also refills
   continuously is an assumption; if it is wrong, Groq's 429 and retry-after correct it.
 - Daily token and per-minute request counts start full after Redis is emptied, and nothing outside this deployment
   (evaluations, other tools on the same keys) is counted until a header or a 429 shows it.
 - Estimates are approximate; compare `avgEstimatedIn` with `avgActualIn` in diagnostics.
-- Expected latency is one average per provider, whatever the reply size.
+- Expected latency is one average per route, whatever the reply size.
 - A waiting background run holds one of `WORKER_CONCURRENCY` slots.
 - Only parameters every checked Cloudflare model lists are sent: no `tool_choice`, `parallel_tool_calls`,
   `reasoning_effort` or `stream_options`. `AGENT_REASONING_EFFORT` has no effect on Cloudflare.

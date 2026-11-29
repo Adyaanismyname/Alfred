@@ -12,7 +12,10 @@ function harness(steps: ScriptStep[], limits: Partial<AgentLimits> = {}) {
   const calls: ToolCallRequest[] = [];
   const gateway: ToolGateway = {
     listTools: async () =>
-      ['system_get_time', 'demo_send_note'].map((name) => ({ name, inputSchema: schema })),
+      ['system_get_time', 'demo_send_note', 'responsibility_add'].map((name) => ({
+        name,
+        inputSchema: schema,
+      })),
     callTool: async (r) => {
       calls.push(r);
       return { isError: false, data: {} };
@@ -63,6 +66,27 @@ describe('rejection and resume', () => {
       (llm.requests[1]!.messages.at(-1) as { content: string }).content,
     );
     expect(toolResult.result.error).toMatch(/rejected/);
+  });
+
+  it('a resumed run refuses to repeat a change it already made, whichever model asks', async () => {
+    const add = (id: string) => ({
+      toolCalls: [{ id, name: 'responsibility_add', arguments: '{"title":"x"}' }],
+    });
+    const { run, calls, llm } = harness([add('a1'), note, add('a2'), { text: 'done' }]);
+    const first = await run();
+    expect(first.status).toBe('waiting_approval');
+
+    const second = await run({
+      userMessage: undefined,
+      priorMessages: first.messages,
+      rejectedToolCallIds: ['n1'],
+      carriedStats: first.stats,
+    });
+    expect(second.status).toBe('completed');
+    expect(calls.map((c) => c.name)).toEqual(['responsibility_add']);
+    expect((llm.requests.at(-1)!.messages.at(-1) as { content: string }).content).toContain(
+      'identical call already made',
+    );
   });
 
   it('limits span resumes: carried counters cannot be reset by pausing for approval', async () => {

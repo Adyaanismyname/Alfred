@@ -311,6 +311,7 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
     expect(d.routing).toEqual([
       {
         provider: 'cloudflare',
+        model: 'c',
         why: 'switched:tpm',
         priority: 'interactive',
         calls: 1,

@@ -301,6 +301,12 @@ export const cloudflareEnv = z.object({
   CLOUDFLARE_MODEL_CHAT: z.string().min(1).optional(),
   CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: z.coerce.number().positive().optional(),
   CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS: z.coerce.number().positive().optional(),
+  /** A second, cheaper model on the same account and allowance (needs its own neuron rates). */
+  CLOUDFLARE_MODEL_SMALL: z.string().min(1).optional(),
+  CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS: z.coerce.number().positive().optional(),
+  CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS: z.coerce.number().positive().optional(),
+  /** With a second model: CLOUDFLARE_MODEL_CHAT is used while today's spend is within this share of the budget. */
+  CLOUDFLARE_LARGE_MODEL_SHARE: z.coerce.number().min(0).max(1).default(0.5),
   /** Neurons Alfred may spend per UTC day: below the free 10,000 to leave room for estimation error. */
   CLOUDFLARE_DAILY_NEURON_BUDGET: z.coerce.number().int().min(0).default(9000),
   CLOUDFLARE_REQUEST_TIMEOUT_MS: num(60_000),
