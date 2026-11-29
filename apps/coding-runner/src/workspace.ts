@@ -24,11 +24,15 @@ interface Meta {
   branch: string;
 }
 
+interface GitOptions {
+  cwd?: string;
+  timeoutMs?: number;
+  /** Extra environment: how the credential is passed, so it is never in the arguments or an error message. */
+  env?: Record<string, string>;
+}
+
 /** git without a shell, never prompting, with a timeout. Output as text, or as bytes for file contents. */
-function run(
-  args: string[],
-  o: { cwd?: string; timeoutMs?: number; raw?: boolean } = {},
-): Promise<string | Buffer> {
+function run(args: string[], o: GitOptions & { raw?: boolean } = {}): Promise<string | Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
@@ -44,14 +48,17 @@ function run(
           GIT_TERMINAL_PROMPT: '0',
           GIT_CONFIG_NOSYSTEM: '1',
           LANG: 'C.UTF-8',
+          ...o.env,
         },
       },
       (err, stdout, stderr) => {
+        const command = args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-c');
         if (err)
           reject(
             new WorkspaceError(
               'repo',
-              `git ${args.find((a) => !a.startsWith('-')) ?? ''} failed: ${String(stderr).trim().slice(0, 300) || err.message}`,
+              // never err.message: it repeats the whole command line
+              `git ${command} failed: ${String(stderr).trim().slice(0, 300) || `exit ${err.code ?? 'unknown'}`}`,
             ),
           );
         else resolve(stdout);
@@ -59,8 +66,7 @@ function run(
     );
   });
 }
-const git = (args: string[], o: { cwd?: string; timeoutMs?: number } = {}) =>
-  run(args, o) as Promise<string>;
+const git = (args: string[], o: GitOptions = {}) => run(args, o) as Promise<string>;
 const gitRaw = (args: string[], o: { cwd?: string } = {}) =>
   run(args, { ...o, raw: true }) as Promise<Buffer>;
 
@@ -84,10 +90,15 @@ export class Workspaces {
   dir = (taskId: string) => join(this.o.root, 'tasks', taskId);
   private metaFile = (taskId: string) => join(this.o.root, 'meta', `${taskId}.json`);
 
-  private auth(): string[] {
-    if (!this.o.readToken) return [];
+  /** The read token as one-off git configuration for github.com, passed in the environment. */
+  private auth(): Record<string, string> {
+    if (!this.o.readToken) return {};
     const basic = Buffer.from(`x-access-token:${this.o.readToken}`).toString('base64');
-    return ['-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`];
+    return {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+    };
   }
 
   async meta(taskId: string): Promise<Meta | null> {
@@ -133,7 +144,8 @@ export class Workspaces {
     const mirror = this.mirror(repo);
     await mkdir(join(this.o.root, 'repos'), { recursive: true });
     if (!existsSync(mirror)) {
-      await git([...this.auth(), 'clone', '--bare', '--quiet', this.o.remote(repo), mirror], {
+      await git(['clone', '--bare', '--quiet', this.o.remote(repo), mirror], {
+        env: this.auth(),
         timeoutMs: 600_000,
       });
       // Remote branches go under refs/remotes, so fetching never touches the task branches in refs/heads.
@@ -141,8 +153,9 @@ export class Workspaces {
         cwd: mirror,
       });
     }
-    await git([...this.auth(), 'fetch', '--quiet', '--prune', 'origin'], {
+    await git(['fetch', '--quiet', '--prune', 'origin'], {
       cwd: mirror,
+      env: this.auth(),
       timeoutMs: 600_000,
     });
     const name = base ?? (await git(['symbolic-ref', '--short', 'HEAD'], { cwd: mirror })).trim();
