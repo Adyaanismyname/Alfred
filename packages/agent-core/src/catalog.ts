@@ -20,7 +20,8 @@ export const USE_TOOLS_DEF: LlmToolDef = {
 /** One line per tool: enough for the model to know a capability exists and to decide to load it. */
 export function buildCatalog(tools: Array<{ name: string; description: string }>): string {
   const first = (d: string) => {
-    const s = d.split(/(?<=[.!?])\s/)[0] ?? d;
+    // "e.g." and "i.e." do not end a sentence: cutting there dropped what the tool is for
+    const s = d.split(/(?<=[.!?])(?<!\be\.g\.|\bi\.e\.)\s/)[0] ?? d;
     return s.length > 140 ? s.slice(0, 137) + '...' : s;
   };
   return [
