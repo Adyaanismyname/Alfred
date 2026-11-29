@@ -322,6 +322,8 @@ model Conversation {
   /// Rolling summary of messages with seq <= summarizedUpToSeq.
   summary           String?
   summarizedUpToSeq Int      @default(0)
+  /// Catalog mode: tool definitions recently used here, as [{name, hash}]. A cache; safe to clear.
+  activeTools       Json?
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @db.Timestamptz(3)
 

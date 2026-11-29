@@ -68,6 +68,9 @@ export function summarize(results: ScenarioResult[]) {
       ),
       retries: turns.reduce((n, t) => n + t.record.retries, 0),
       rejectionsPerTurn: mean(turns.map((t) => t.record.harnessRejections ?? 0)),
+      discoveryPerTurn: mean(turns.map((t) => t.record.discoverySteps ?? 0)),
+      waitedMs: turns.reduce((n, t) => n + (t.record.waitedMs ?? 0), 0),
+      totalTokens: turns.reduce((n, t) => n + t.record.inputTokens + t.record.outputTokens, 0),
     };
   });
 }
@@ -95,11 +98,11 @@ export function markdown(
         `| ${s.name} | ${s.scenarios} | ${f(s.completion)} | ${ci(s.completion)} | ${f(s.dev)} | ${f(s.heldout)} | ${f(s.intent)} | ${f(s.tool)} | ${f(s.args)} | ${f(s.context)} | ${f(s.hallucination)} | ${Number.isNaN(s.natural) ? 'n/a' : s.natural.toFixed(2)} |`,
     ),
     '',
-    '| Variant · model | Tokens / turn | Input tokens / LLM call | LLM calls / turn | Harness rejections / turn | Turn latency p50 / p95 (s) | Retried calls |',
-    '|---|---|---|---|---|---|---|',
+    '| Variant · model | Tokens / turn | Input tokens / LLM call | LLM calls / turn | Harness rejections / turn | Turn latency p50 / p95 (s) | Retried calls | Total tokens | Discovery steps / turn | Waited on limits (s) |',
+    '|---|---|---|---|---|---|---|---|---|---|',
     ...S.map(
       (s) =>
-        `| ${s.name} | ${Math.round(s.tokensPerTurn)} | ${Math.round(s.inputPerCall)} | ${s.callsPerTurn.toFixed(1)} | ${s.rejectionsPerTurn.toFixed(2)} | ${(s.latencyP50 / 1000).toFixed(1)} / ${(s.latencyP95 / 1000).toFixed(1)} | ${s.retries} |`,
+        `| ${s.name} | ${Math.round(s.tokensPerTurn)} | ${Math.round(s.inputPerCall)} | ${s.callsPerTurn.toFixed(1)} | ${s.rejectionsPerTurn.toFixed(2)} | ${(s.latencyP50 / 1000).toFixed(1)} / ${(s.latencyP95 / 1000).toFixed(1)} | ${s.retries} | ${s.totalTokens} | ${s.discoveryPerTurn.toFixed(2)} | ${(s.waitedMs / 1000).toFixed(1)} |`,
     ),
     '',
     `Token budget for this run: ${meta.budget}. Small samples: differences inside the confidence intervals are not evidence.`,

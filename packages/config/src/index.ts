@@ -157,6 +157,8 @@ export const approvalEnv = z.object({
 export const agentArchEnv = z.object({
   AGENT_ANSWER_MODE: z.enum(['structured', 'natural']).default('structured'),
   AGENT_TOOL_MODE: z.enum(['all', 'catalog']).default('all'),
+  /** Catalog mode: tokens of tool definitions kept between messages of a conversation (0 = keep none). */
+  AGENT_TOOL_CACHE_TOKENS: z.coerce.number().int().min(0).default(1500),
   /** Share of Groq's per-minute budget background runs (briefings, summaries) leave for the owner's requests. */
   LLM_BACKGROUND_RESERVE: z.coerce.number().min(0).max(0.9).default(0.3),
   AGENT_RECENT_ACTIONS: bool.default(false),
@@ -203,6 +205,8 @@ export const llmRoutingEnv = z.object({
 
 export const cloudflareEnv = z.object({
   CLOUDFLARE_ENABLED: bool.default(false),
+  /** 'off' asks the model not to think before answering (chat_template_kwargs). Unset/'default' = send nothing. */
+  CLOUDFLARE_THINKING: z.enum(['default', 'off']).default('default'),
   /** Consent to send chat history, memory, mail and LMS data to Cloudflare. Without it Cloudflare is not used. */
   CLOUDFLARE_ALLOW_PRIVATE_DATA: bool.default(false),
   CLOUDFLARE_ACCOUNT_ID: z

@@ -26,7 +26,13 @@ import {
   SUBMIT_ANSWER_TOOL,
   type StructuredAnswer,
 } from './answer.js';
-import { USE_TOOLS, USE_TOOLS_DEF } from './catalog.js';
+import {
+  fitToolCache,
+  USE_TOOLS,
+  USE_TOOLS_DEF,
+  validCachedTools,
+  type CachedTool,
+} from './catalog.js';
 import { compactToBudget } from './context.js';
 import { EvidenceLedger, isStale, type Verification } from './evidence.js';
 import {
@@ -70,6 +76,8 @@ export interface AgentDeps {
    * the model loads full tool definitions on demand with use_tools (saves prompt tokens when there are many tools).
    */
   toolMode?: 'all' | 'catalog';
+  /** Catalog mode: how many tokens of definitions may carry over to the next run of a conversation (0 = none). */
+  toolCacheTokens?: number;
   /** Reasoning models only. Unset = the provider's default. */
   reasoningEffort?: ReasoningEffort;
   onEvent?: (e: AgentEvent) => void | Promise<void>;
@@ -101,6 +109,8 @@ export interface AgentRunInput {
   /** Current delegation depth (0 = top-level run). */
   depth?: number;
   systemPrompt?: string;
+  /** Catalog mode: definitions loaded earlier in this conversation, offered from the first call. */
+  activeTools?: CachedTool[];
 }
 
 export interface PendingApproval {
@@ -141,6 +151,8 @@ export type AgentOutcome = (
   messages: LlmMessage[];
   /** The model profile in effect at the end (may have been escalated from 'fast'). Persist it. */
   profile: ModelProfile;
+  /** Catalog mode: what to pass as `activeTools` to the conversation's next run, most recently used first. */
+  activeTools?: CachedTool[];
   stats: {
     iterations: number;
     toolCalls: number;
@@ -151,7 +163,7 @@ export type AgentOutcome = (
 };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-type OutcomeBody = DistributiveOmit<AgentOutcome, 'messages' | 'stats' | 'profile'>;
+type OutcomeBody = DistributiveOmit<AgentOutcome, 'messages' | 'stats' | 'profile' | 'activeTools'>;
 
 const MAX_STRIKES = 3;
 const UNKNOWN_OUTCOME_PAYLOAD = {
@@ -315,12 +327,15 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
       /* observers must never break the run */
     }
   };
+  /** Set once the tools are known. */
+  let toolCache: (() => CachedTool[]) | undefined;
   const done = async (o: OutcomeBody): Promise<AgentOutcome> => {
     await emit({ type: 'run.finished', runId: input.runId, status: o.status });
     return {
       ...o,
       messages,
       profile,
+      ...(toolCache ? { activeTools: toolCache() } : {}),
       stats: {
         iterations: st.iterations,
         toolCalls: st.toolCalls,
@@ -374,13 +389,34 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
       return [];
     }
   };
-  const loaded = new Set<string>();
+  const budget = deps.toolCacheTokens ?? 0;
+  const carried = fitToolCache(
+    validCachedTools(input.activeTools ?? [], allDefs).map((t) => t.name),
+    allDefs,
+    budget,
+  ).map((t) => t.name);
+  const loaded = new Set<string>(carried);
   for (const m of messages)
     if (m.role === 'assistant')
       for (const c of m.toolCalls ?? []) {
         if (c.name === USE_TOOLS) for (const n of namesFrom(c.arguments)) loaded.add(n);
         else loaded.add(c.name);
       }
+  if (catalog)
+    toolCache = () => {
+      // Newest first: what this run called, then what it only loaded, then what it inherited.
+      const calls = messages.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []) : []));
+      calls.reverse();
+      return fitToolCache(
+        [
+          ...calls.filter((c) => c.name !== USE_TOOLS).map((c) => c.name),
+          ...calls.flatMap((c) => (c.name === USE_TOOLS ? namesFrom(c.arguments) : [])),
+          ...carried,
+        ],
+        allDefs,
+        budget,
+      );
+    };
   const currentToolDefs = (): LlmToolDef[] => [
     ...(catalog ? [USE_TOOLS_DEF] : []),
     ...[...allDefs.values()].filter((d) => !catalog || loaded.has(d.name)),
@@ -477,22 +513,27 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     if (catalog && call.name === USE_TOOLS) {
       const names = (parseArgs(call.arguments)?.names as unknown[] | undefined) ?? [];
       const ok = names.filter((n): n is string => typeof n === 'string' && allDefs.has(n));
+      const already = ok.filter((n) => loaded.has(n));
       for (const n of ok) loaded.add(n);
       return {
         kind: 'immediate',
         msg: plainTool(call.id, USE_TOOLS, 'ok', {
-          loaded: ok,
+          loaded: ok.filter((n) => !already.includes(n)),
+          ...(already.length ? { alreadyLoaded: already } : {}),
           unknown: names.filter((n) => !ok.includes(n as string)),
-          note: 'The full definitions are available from your next step.',
+          note: 'These tools are now offered to you. Call the one you need; do not load it again.',
         }),
       };
     }
-    if (catalog && !loaded.has(call.name) && allDefs.has(call.name))
+    // Called without being loaded: load it now, so one more step is enough. Nothing runs until it is called again.
+    if (catalog && !loaded.has(call.name) && allDefs.has(call.name)) {
+      loaded.add(call.name);
       return block(
         'blocked',
-        `tool "${call.name}" is not loaded yet; call use_tools with {"names":["${call.name}"]} first`,
+        `tool "${call.name}" was not loaded, so nothing ran. It is loaded now: call it again with arguments that match its definition.`,
         false,
       );
+    }
     if (call.name === SUBMIT_ANSWER)
       return block(
         'blocked',

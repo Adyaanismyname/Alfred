@@ -144,6 +144,7 @@ function cloudflareRoute(env: LlmEnv, d: LlmDeps): Route | undefined {
       apiToken: need('CLOUDFLARE_API_TOKEN'),
       model,
       timeoutMs: env.CLOUDFLARE_REQUEST_TIMEOUT_MS,
+      thinking: env.CLOUDFLARE_THINKING,
       fetch: d.fetch,
     }),
     () => model,

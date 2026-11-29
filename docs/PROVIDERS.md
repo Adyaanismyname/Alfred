@@ -117,6 +117,9 @@ parameters Alfred leaves out. It is a compatibility check, not a quality benchma
 - GLM's own malformed tool calls that Cloudflare rejects are retried on Groq.
 - Preference per kind of call is fixed.
 - Latency affects routing only through timeouts and cooldowns.
+- Thinking: by default nothing is sent, so a reasoning model decides for itself and its thinking is billed as output.
+  `CLOUDFLARE_THINKING=off` sends `chat_template_kwargs: {enable_thinking: false}`; whether a given model honours or
+  even accepts it is unverified (`pnpm eval:providers` runs a `cloudflare-nothink` row to compare).
 - Requests in flight are counted, not capped.
 - Without reported usage (streaming, timeouts) the worst-case neuron reservation stays charged.
 - The neuron count is Alfred's estimate. Anything else using the same Cloudflare account is not in it; Cloudflare's

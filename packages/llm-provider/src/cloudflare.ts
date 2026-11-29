@@ -9,6 +9,8 @@ export interface CloudflareConfig {
   apiToken: string;
   model: string;
   timeoutMs?: number;
+  /** 'off' = ask a reasoning model not to think first. Accepted keys depend on the model's chat template. */
+  thinking?: 'default' | 'off';
   fetch?: typeof fetch;
 }
 
@@ -31,7 +33,10 @@ export function cloudflareConfig(c: CloudflareConfig): OpenAiCompatibleConfig {
     nullContentAsEmpty: true,
     supports: { responseFormat: true },
     // Answer "out of capacity" at once instead of queueing: another provider can take the call.
-    extraBody: { options: { rejectIfBusy: true } },
+    extraBody: {
+      options: { rejectIfBusy: true },
+      ...(c.thinking === 'off' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+    },
     classify: (f) => {
       if (f.code === CF_ALLOCATION_USED)
         return new LlmError('cloudflare daily free allocation used up', 'rate_limit', {

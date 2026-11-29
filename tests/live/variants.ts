@@ -11,6 +11,10 @@ export interface Variant {
   recentActions: boolean;
   prompt: 'legacy' | 'minimal';
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Catalog mode: tokens of definitions kept between turns. Unset = none, as before the cache existed. */
+  toolCacheTokens?: number;
+  /** Ids from earlier turns in the model's context. Unset = none, as before they existed. */
+  references?: boolean;
   /** Tools withheld from this variant so it matches the architecture it stands for (action_history is new). */
   hideTools?: string[];
 }
@@ -60,6 +64,16 @@ export const VARIANTS: Variant[] = [
     toolMode: 'catalog',
     recentActions: true,
     prompt: 'minimal',
+  },
+  {
+    name: 'catalog-cache',
+    description: 'catalog + tool definitions and ids carried over between turns of a conversation',
+    answerMode: 'natural',
+    toolMode: 'catalog',
+    recentActions: true,
+    prompt: 'minimal',
+    toolCacheTokens: 1500,
+    references: true,
   },
   {
     name: 'context-effort-low',

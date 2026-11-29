@@ -39,6 +39,10 @@ function providers(): Record<string, LlmProvider> {
   if (accountId && apiToken && model) {
     const base = cloudflareConfig({ accountId, apiToken, model });
     out.cloudflare = new OpenAiCompatibleProvider(base);
+    // CLOUDFLARE_THINKING=off, as information: compare its output and reasoning tokens with the row above
+    out['cloudflare-nothink'] = new OpenAiCompatibleProvider(
+      cloudflareConfig({ accountId, apiToken, model, thinking: 'off' }),
+    );
     // the same endpoint, sending the parameters we leave out in production, to learn whether it takes them
     out['cloudflare-probe'] = new OpenAiCompatibleProvider({
       ...base,
@@ -237,6 +241,6 @@ describe.skipIf(!env.EVAL_PROVIDERS)('live provider compatibility', () => {
     console.log(`\n${report}\n`);
     if (env.EVAL_OUT) writeFileSync(env.EVAL_OUT, `${report}\n`);
     // the probes are information; a failing production configuration fails the run
-    expect(rows.filter((r) => r.includes('FAIL') && !r.includes('-probe'))).toEqual([]);
+    expect(rows.filter((r) => r.includes('FAIL') && !/-probe|-nothink/.test(r))).toEqual([]);
   });
 });
