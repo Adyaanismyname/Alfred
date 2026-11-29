@@ -117,6 +117,24 @@ describe('provider failover', () => {
     expect([big.p.calls, small.p.calls, other.p.calls]).toEqual([1, 1, 0]);
   });
 
+  it('waits longer for a task that has already used tools than for a new message', async () => {
+    const w = world();
+    const only = w.route('groq', () => 'ok', { limits: { tpm: 1000 } });
+    const router = new FailoverProvider([only], { now: w.clock.now });
+    await only.g.settle(undefined, { rateLimit: { limitTokens: 1000, remainingTokens: -400 } });
+    // about half a minute of refill is needed: more than a new message waits for
+    await expect(router.chat(req)).rejects.toMatchObject({ kind: 'rate_limit' });
+    const underway: LlmRequest = {
+      ...req,
+      messages: [
+        ...req.messages,
+        { role: 'assistant', content: null, toolCalls: [{ id: 'a', name: 't', arguments: '{}' }] },
+        { role: 'tool', toolCallId: 'a', content: 'done' },
+      ],
+    };
+    await expect(router.chat(underway)).resolves.toMatchObject({ provider: 'groq' });
+  });
+
   it('asks a model once when two routes resolve to it', async () => {
     const w = world();
     const a = w.route('groq', () => 'down');

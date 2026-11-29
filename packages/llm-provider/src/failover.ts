@@ -32,6 +32,8 @@ export interface FailoverOptions {
   preferMs?: number;
   /** The longest an interactive call waits for capacity (default 20 s). */
   maxWaitMs?: number;
+  /** The same once the run has used tools: giving up then throws that work away (default 40 s). */
+  midTaskWaitMs?: number;
   /** The longest a background call waits for an earlier provider's capacity (default 1 min; it holds a worker slot). */
   maxBackgroundWaitMs?: number;
   stats?: UsageStore;
@@ -84,10 +86,14 @@ export class FailoverProvider implements LlmProvider {
 
   async chat(req: LlmRequest, opts: LlmCallOptions = {}): Promise<LlmResponse> {
     const priority = opts.priority ?? 'interactive';
+    // earlier turns reach the model as plain text, so a tool result in the request is this run's own work
+    const first = this.o.maxWaitMs ?? 20_000;
     const cap =
-      priority === 'interactive'
-        ? (this.o.maxWaitMs ?? 20_000)
-        : (this.o.maxBackgroundWaitMs ?? 60_000);
+      priority !== 'interactive'
+        ? (this.o.maxBackgroundWaitMs ?? 60_000)
+        : req.messages.some((m) => m.role === 'tool')
+          ? Math.max(first, this.o.midTaskWaitMs ?? 40_000)
+          : first;
     const switches: ProviderSwitch[] = [];
     const errors: LlmError[] = [];
     let streamed = false;

@@ -220,7 +220,7 @@ export const agentArchEnv = z.object({
   AGENT_SHADOW_CHECKS: bool.default(false),
   AGENT_TOOL_MODE: z.enum(['all', 'catalog']).default('all'),
   /** Catalog mode: tokens of tool definitions kept between messages of a conversation (0 = keep none). */
-  AGENT_TOOL_CACHE_TOKENS: z.coerce.number().int().min(0).default(1500),
+  AGENT_TOOL_CACHE_TOKENS: z.coerce.number().int().min(0).default(1200),
   /** Share of Groq's per-minute budget background runs (briefings, summaries) leave for the owner's requests. */
   LLM_BACKGROUND_RESERVE: z.coerce.number().min(0).max(0.9).default(0.3),
   AGENT_RECENT_ACTIONS: bool.default(false),
@@ -266,6 +266,8 @@ export const llmRoutingEnv = z.object({
   /** The longest a chat call waits for rate-limit capacity. */
   LLM_ROUTING_MAX_WAIT_MS: num(20_000),
   /** The longest a background call waits for an earlier provider before using a later one. */
+  /** A chat call's wait once its task has used tools (never less than LLM_ROUTING_MAX_WAIT_MS). */
+  LLM_ROUTING_MID_TASK_MAX_WAIT_MS: num(40_000),
   LLM_ROUTING_BACKGROUND_MAX_WAIT_MS: num(60_000),
   /** Extra delay worth accepting to stay on an earlier provider instead of switching. */
   LLM_ROUTING_PREFER_PRIMARY_MS: num(2000),

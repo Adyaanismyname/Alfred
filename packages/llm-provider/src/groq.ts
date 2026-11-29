@@ -102,7 +102,9 @@ export function classifyGroqError(e: unknown): LlmError {
       });
     if (s === 408) return new LlmError('provider timeout', 'timeout', { status: s, cause: e });
     if (s >= 500) return new LlmError(`provider error ${s}`, 'server', { status: s, cause: e });
+    const tool = /tool '([\w-]+)' which was not in request\.tools/.exec(e.message)?.[1];
     return new LlmError(`provider rejected request (${s}): ${e.message}`, 'bad_request', {
+      ...(tool ? { tool } : {}),
       status: s,
       retryable: false,
       cause: e,

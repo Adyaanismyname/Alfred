@@ -22,7 +22,7 @@ export function buildCatalog(tools: Array<{ name: string; description: string }>
   const first = (d: string) => {
     // "e.g." and "i.e." do not end a sentence: cutting there dropped what the tool is for
     const s = d.split(/(?<=[.!?])(?<!\be\.g\.|\bi\.e\.)\s/)[0] ?? d;
-    return s.length > 140 ? s.slice(0, 137) + '...' : s;
+    return s.length > 100 ? s.slice(0, 97) + '...' : s;
   };
   return [
     'YOUR TOOLS (catalog). All of these are available to you: load what you need with use_tools and then call it, without asking the owner first. A tool you are already offered needs no loading. Where an action needs their approval, calling its tool is what asks them.',

@@ -143,6 +143,8 @@ export class LlmError extends Error {
       status?: number;
       /** The provider's own error code. */
       code?: string;
+      /** The model called this tool although the request did not offer it, and the provider refused the reply. */
+      tool?: string;
       cause?: unknown;
     } = {},
   ) {

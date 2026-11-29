@@ -45,7 +45,8 @@ been run against the real providers.**
 | Other rejected request on either Groq model               | not switched: the agent loop tells the model to fix it |
 | Cloudflare's daily budget (or the model's share) is spent | skipped until 00:00 UTC                                |
 
-If no provider can take the call within `LLM_ROUTING_MAX_WAIT_MS` (20 s), the call is refused at once: a chat message
+If no provider can take the call within `LLM_ROUTING_MAX_WAIT_MS` (20 s; `LLM_ROUTING_MID_TASK_MAX_WAIT_MS`, 40 s,
+once the task has used tools), the call is refused at once: a chat message
 gets the "Nothing's broken" reply and background runs are retried later.
 
 Only the inference call is repeated. The whole conversation travels with every request, so a run can change provider
@@ -66,6 +67,7 @@ The code: `gate.ts` (estimate and capacity), `failover.ts` (router), `quota.ts` 
 | ---------------------------------------- | ------------------------- | --------------------------------------------------------------------------------- |
 | `LLM_ROUTING_PREFER_PRIMARY_MS`          | 2000                      | Extra delay worth accepting to stay on Groq. Higher saves neurons, slows replies. |
 | `LLM_ROUTING_MAX_WAIT_MS`                | 20000                     | Longest a chat call waits                                                         |
+| `LLM_ROUTING_MID_TASK_MAX_WAIT_MS`       | 40000                     | Longest a chat call waits once its task has used tools                            |
 | `LLM_ROUTING_BACKGROUND_MAX_WAIT_MS`     | 60000                     | Longest a background call waits for Groq (holds a worker slot)                    |
 | `LLM_ROUTING_EXPECTED_OUTPUT_TOKENS`     | 400                       | Reply size until measured                                                         |
 | `GROQ_LIMIT_RPM` / `RPD` / `TPM` / `TPD` | 30 / 1000 / 8000 / 200000 | Check [your limits](https://console.groq.com/settings/limits)                     |
