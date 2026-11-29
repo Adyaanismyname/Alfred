@@ -15,6 +15,9 @@ export type Summarizer = (input: {
 
 const MAX_SUMMARY_CHARS = 4000;
 
+const NOT_COMPLETED =
+  '[Not completed. That says nothing about a new request: if they ask again, do it with your tools.]';
+
 /** Stands in for the reply an earlier request never got, so it cannot be mistaken for the one to answer now. */
 const NO_REPLY: Partial<Record<RunStatus, string>> = {
   CREATED: '[Still being handled separately.]',
@@ -22,8 +25,8 @@ const NO_REPLY: Partial<Record<RunStatus, string>> = {
   RUNNING: '[Still being handled separately.]',
   WAITING_APPROVAL: '[Waiting for the owner to approve it.]',
   RECONCILIATION_REQUIRED: '[Unknown whether this went through; the owner was asked to check.]',
-  FAILED: '[Not completed: dropped unless they ask for it again.]',
-  CANCELLED: '[Not completed: dropped unless they ask for it again.]',
+  FAILED: NOT_COMPLETED,
+  CANCELLED: NOT_COMPLETED,
 };
 
 type Tx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
@@ -130,7 +133,8 @@ export class ConversationService {
       if (!r.runId) continue;
       const replies = rows.filter((x) => x.runId === r.runId && x.role !== 'USER');
       const note = NO_REPLY[status.get(r.runId)!];
-      if (replies.length) out.push(...replies);
+      // Whatever was stored for an unfinished request is not repeated: the model copies it instead of trying again.
+      if (replies.length && note !== NOT_COMPLETED) out.push(...replies);
       else if (note) out.push({ role: 'ASSISTANT', content: note });
     }
     return [...out, own];

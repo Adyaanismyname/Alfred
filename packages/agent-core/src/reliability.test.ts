@@ -22,6 +22,7 @@ const ev = (
     verified?: 'verified' | 'failed' | 'unavailable' | 'not_required';
     stale?: boolean;
     failure?: string;
+    write?: boolean;
   } = {},
 ) =>
   l.add({
@@ -31,6 +32,7 @@ const ev = (
     ok: o.ok ?? true,
     failure: o.failure,
     sideEffect: o.sideEffect ?? false,
+    ...(o.write === undefined ? {} : { write: o.write }),
     verification: { status: o.verified ?? 'not_required' },
     stale: o.stale ?? false,
     data,
@@ -264,6 +266,20 @@ describe('claims of completed actions', () => {
     );
     ev(l, 'demo_send_note', { queued: true }, { sideEffect: true, verified: 'verified' });
     expect(checkPlain('I sent the note to Dr Khan.', ctx(l))).toEqual([]);
+  });
+  it('saying a draft was made needs a draft to have been made', () => {
+    const l = new EvidenceLedger();
+    for (const claim of [
+      "I've drafted that for you.",
+      'I\u2019ve drafted that for you.',
+      'The message has been drafted.',
+    ])
+      expect(
+        checkPlain(claim, ctx(l)).map((v) => v.code),
+        claim,
+      ).toContain('unverified_action_claim');
+    ev(l, 'gmail_create_draft', { draftId: 'r1' }, { write: true });
+    expect(checkPlain("I've drafted that for you.", ctx(l))).toEqual([]);
   });
   it('executed-but-unverified must be worded as such', () => {
     const l = new EvidenceLedger();
