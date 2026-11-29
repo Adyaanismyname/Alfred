@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { fitToolCache, toolTokens, validCachedTools } from './catalog.js';
+import { defaultRegistry } from '@alfred/permissions';
+import { buildCatalog, fitToolCache, toolTokens, validCachedTools } from './catalog.js';
 
 const def = (name: string, description = 'does a thing') => ({
   name,
@@ -8,6 +9,25 @@ const def = (name: string, description = 'does a thing') => ({
 });
 const defs = new Map(['a', 'b', 'c'].map((n) => [n, def(n)]));
 const one = toolTokens(def('a'));
+
+describe('tool catalog', () => {
+  const line = (name: string, description: string) =>
+    buildCatalog([{ name, description }]).split('\n')[1];
+
+  it('does not end a description at "e.g." or "i.e."', () => {
+    expect(line('a', 'List programs (e.g. gh, i.e. GitHub): versions. More.')).toBe(
+      '- a: List programs (e.g. gh, i.e. GitHub): versions.',
+    );
+  });
+
+  it('says in one line that GitHub can be looked into', () => {
+    for (const name of ['cli_list', 'cli_execute'])
+      expect(line(name, defaultRegistry.require(name).description)).toContain('GitHub');
+    expect(line('cli_execute', defaultRegistry.require('cli_execute').description)).toContain(
+      'commits',
+    );
+  });
+});
 
 describe('tool cache', () => {
   it('keeps the most recently used definitions that fit the budget', () => {
