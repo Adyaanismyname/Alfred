@@ -432,4 +432,40 @@ describe('recovery from a rejected model response', () => {
     expect(r2).toMatchObject({ status: 'failed', reason: 'llm_bad_request' });
     expect(bad.events.filter((e) => e.type === 'llm.failed')).toHaveLength(3);
   });
+
+  it('offers a catalog tool the model called without loading it, so the retry can succeed', async () => {
+    const llm = new ScriptedProvider([
+      {
+        error: new LlmError('rejected', 'bad_request', {
+          status: 400,
+          retryable: false,
+          tool: 'util_calculate',
+        }),
+      },
+      { text: '20' },
+    ]);
+    const registry = new ToolPolicyRegistry();
+    const out = await runAgent(
+      {
+        runId: 'r',
+        correlationId: 'c',
+        principal: { origin: 'api', permissions: [] },
+        profile: 'fast',
+        userMessage: 'what is 10 + 10',
+      },
+      {
+        llm,
+        tools: new World({}),
+        registry,
+        permissions: new DefaultPermissionEngine(registry, SECRET),
+        limits: AgentLimits.parse({}),
+        toolMode: 'catalog',
+        sleep: async () => {},
+      },
+    );
+    expect(out.status).toBe('completed');
+    const offered = llm.requests.map((r) => r.tools!.map((t) => t.name));
+    expect(offered[0]).not.toContain('util_calculate');
+    expect(offered[1]).toContain('util_calculate');
+  });
 });

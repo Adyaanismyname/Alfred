@@ -17,6 +17,20 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
 
+## Smaller requests (2026-11-30)
+
+Production calls were about 7,600 tokens against Groq's 8,000 a minute, so a task needing three calls failed once
+Cloudflare was spent. Cut: history and summary 6,000 to 3,000 characters (summary at most 1,500, compaction from
+6,000), catalog lines 140 to 100 characters, reference ids 600. Kept for the model, because follow-ups depend on
+them: tool definitions 1,200 tokens (was 1,500) and recent actions 2,400 characters (newest first). A chat task that
+has already used tools now waits up to 40 s for capacity (`LLM_ROUTING_MID_TASK_MAX_WAIT_MS`); a new message still
+gives up after 20 s. A rejected call to a catalog tool that was not loaded now loads it for the retry.
+
+Measured on a seeded busy conversation: 7,760 to 5,345 tokens, with 6 tools and 7 actions kept. Simulated with only
+the two Groq models: four-call tasks finish at up to about 6,000 tokens a request (5,600 with large tool results); at
+7,600 the third call is refused. Not verified: real models' tool choice and memory with less context
+(`pnpm eval:live`).
+
 ## Two models per provider (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
 
 Route order: Groq 120B, Groq 20B, Cloudflare 120B (up to `CLOUDFLARE_LARGE_MODEL_SHARE` of the daily budget),

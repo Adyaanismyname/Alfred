@@ -15,7 +15,7 @@ export async function recentActionsContext(
   prisma: PrismaClient,
   registry: ToolPolicyRegistry,
   timezone: string,
-  o: { hours?: number; limit?: number } = {},
+  o: { hours?: number; limit?: number; maxChars?: number } = {},
 ): Promise<string> {
   const writes = registry
     .all()
@@ -26,12 +26,18 @@ export async function recentActionsContext(
     sinceHours: o.hours ?? 24,
     limit: o.limit ?? 12,
   });
-  if (rows.length === 0) return '';
+  // every request carries this, so the newest actions are kept up to a size, not a count
+  const lines: string[] = [];
+  let used = 0;
+  for (const r of rows) {
+    const line = `- ${formatLocal(r.at, timezone)} ${r.tool} ${clip(r.args, 120)} -> ${r.status.toLowerCase()}${r.result !== undefined ? ` ${clip(r.result, 160)}` : ''}`;
+    if (lines.length && used + line.length > (o.maxChars ?? 2_400)) break;
+    used += line.length;
+    lines.push(line);
+  }
+  if (!lines.length) return '';
   return [
     'RECENT ACTIONS you took (newest first). Use these, with their ids, to resolve references like "that", "undo it", "the one you just cancelled" or "do the same again":',
-    ...rows.map(
-      (r) =>
-        `- ${formatLocal(r.at, timezone)} ${r.tool} ${clip(r.args, 220)} -> ${r.status.toLowerCase()}${r.result !== undefined ? ` ${clip(r.result, 240)}` : ''}`,
-    ),
+    ...lines,
   ].join('\n');
 }

@@ -20,6 +20,10 @@ describe('tool catalog', () => {
     );
   });
 
+  it('keeps each line short: every request carries all of them', () => {
+    expect(line('a', 'x'.repeat(300))).toHaveLength('- a: '.length + 100);
+  });
+
   it('says in one line that GitHub can be looked into', () => {
     for (const name of ['cli_list', 'cli_execute'])
       expect(line(name, defaultRegistry.require(name).description)).toContain('GitHub');

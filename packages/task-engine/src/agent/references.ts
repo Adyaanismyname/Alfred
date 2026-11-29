@@ -48,7 +48,7 @@ export async function conversationReferences(
     // a line that adds nothing to the newer ones is left out
     if (refs.every((x) => listed.has(x))) continue;
     const line = `- ${formatLocal(r.at, timezone)} ${r.tool}: ${refs.join(' ')}`;
-    if (used + line.length > (o.maxChars ?? 1_200)) break;
+    if (used + line.length > (o.maxChars ?? 600)) break;
     used += line.length;
     refs.forEach((x) => listed.add(x));
     lines.push(line);

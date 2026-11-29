@@ -13,7 +13,8 @@ export type Summarizer = (input: {
   messages: Array<{ role: MessageRole; content: string }>;
 }) => Promise<string>;
 
-const MAX_SUMMARY_CHARS = 4000;
+/** The summary shares the history budget of a request, so it must leave room for the recent messages. */
+const MAX_SUMMARY_CHARS = 1500;
 
 const NOT_COMPLETED =
   '[Not completed. That says nothing about a new request: if they ask again, do it with your tools.]';
@@ -149,7 +150,7 @@ export class ConversationService {
     summarize: Summarizer,
     o: { thresholdChars?: number; keepRecent?: number } = {},
   ): Promise<boolean> {
-    const threshold = o.thresholdChars ?? 12_000;
+    const threshold = o.thresholdChars ?? 6_000;
     const keepRecent = o.keepRecent ?? 6;
     const conv = await this.prisma.conversation.findUniqueOrThrow({
       where: { id: conversationId },

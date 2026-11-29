@@ -119,7 +119,7 @@ const RETRYABLE_FAILURES = new Set([
 ]);
 
 /** Used when AGENT_TOOL_CACHE_TOKENS is unset. */
-export const TOOL_CACHE_TOKENS = 1_500;
+export const TOOL_CACHE_TOKENS = 1_200;
 
 /** A chat message first picked up later than this (outage, backlog) is skipped: a late answer reads as a wrong one. */
 const STALE_AFTER_MS = 5 * 60_000;
@@ -347,7 +347,7 @@ async function buildInitialMessages(
   const [facts, conv, actions, catalog, references] = await Promise.all([
     d.memories.confirmedContext(),
     conversationId
-      ? d.conversations.buildContext(conversationId, d.historyChars ?? 6_000, runId)
+      ? d.conversations.buildContext(conversationId, d.historyChars ?? 3_000, runId)
       : { summary: null, messages: [] },
     arch.recentActions ? recentActionsContext(d.prisma, d.registry, d.timezone) : '',
     arch.toolMode === 'catalog'

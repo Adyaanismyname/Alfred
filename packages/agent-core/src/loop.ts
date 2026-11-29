@@ -875,6 +875,8 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
           !cancelled()
         ) {
           st.llmRecoveries++;
+          // a catalog tool called before it was loaded: offer it, or the retry is refused the same way
+          if (e.opts.tool && allDefs.has(e.opts.tool)) loaded.add(e.opts.tool);
           await emit({
             type: 'llm.failed',
             runId: input.runId,

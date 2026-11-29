@@ -276,6 +276,7 @@ export async function buildLlm(env: LlmEnv, d: LlmDeps) {
     stats: d.usage,
     preferMs: env.LLM_ROUTING_PREFER_PRIMARY_MS,
     maxWaitMs: env.LLM_ROUTING_MAX_WAIT_MS,
+    midTaskWaitMs: env.LLM_ROUTING_MID_TASK_MAX_WAIT_MS,
     maxBackgroundWaitMs: env.LLM_ROUTING_BACKGROUND_MAX_WAIT_MS,
     now: d.now,
     onSwitch: (s) => d.log.warn(s, 'inference provider passed over'),
