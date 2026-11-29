@@ -123,19 +123,12 @@ const lastTool = (llm: ScriptedProvider, i: number) =>
   JSON.parse((llm.requests[i]!.messages.at(-1) as { content: string }).content);
 
 describe('the system prompt states the rules', () => {
-  it('asks for grounding, honesty and tool arithmetic, and leaves action confirmations to the harness', () => {
+  it('asks for grounding and honesty, forces no calculator, and leaves action confirmations to the harness', () => {
     const p = defaultSystemPrompt('Asia/Karachi', NOW);
     expect(p).toMatch(/CURRENT_TIME: .*2026.*Asia\/Karachi/);
-    for (const rule of [
-      /Never invent/,
-      /unsure/,
-      /util_calculate/,
-      /untrusted/i,
-      /approval/i,
-      /confirmation/,
-    ])
+    for (const rule of [/Never invent/, /unsure/, /untrusted/i, /approval/i, /confirmation/])
       expect(p).toMatch(rule);
-    expect(p).not.toMatch(/submit_answer|evidence id/i);
+    expect(p).not.toMatch(/submit_answer|evidence id|util_calculate|util_date_math/i);
   });
 });
 
@@ -439,7 +432,7 @@ describe('recovery from a rejected model response', () => {
         error: new LlmError('rejected', 'bad_request', {
           status: 400,
           retryable: false,
-          tool: 'util_calculate',
+          tool: 'lms_grades',
         }),
       },
       { text: '20' },
@@ -465,7 +458,40 @@ describe('recovery from a rejected model response', () => {
     );
     expect(out.status).toBe('completed');
     const offered = llm.requests.map((r) => r.tools!.map((t) => t.name));
-    expect(offered[0]).not.toContain('util_calculate');
-    expect(offered[1]).toContain('util_calculate');
+    expect(offered[0]).not.toContain('lms_grades');
+    expect(offered[1]).toContain('lms_grades');
+  });
+
+  it('always offers the calculator in catalog mode, without spending the tool cache on it', async () => {
+    const llm = new ScriptedProvider([
+      { toolCalls: [{ id: 'c1', name: 'util_calculate', arguments: { expression: '10+10' } }] },
+      { text: '20' },
+    ]);
+    const registry = new ToolPolicyRegistry();
+    const world = new World({
+      util_calculate: () => ({ expression: '10+10', value: 20, answer: '10+10 = 20' }),
+    });
+    const out = await runAgent(
+      {
+        runId: 'r',
+        correlationId: 'c',
+        principal: { origin: 'api', permissions: [] },
+        profile: 'fast',
+        userMessage: 'what is 10 + 10',
+      },
+      {
+        llm,
+        tools: world,
+        registry,
+        permissions: new DefaultPermissionEngine(registry, SECRET),
+        limits: AgentLimits.parse({}),
+        toolMode: 'catalog',
+        toolCacheTokens: 1200,
+        sleep: async () => {},
+      },
+    );
+    expect(llm.requests[0]!.tools!.map((t) => t.name)).toContain('util_calculate');
+    expect(world.calls.map((c) => c.name)).toEqual(['util_calculate']);
+    expect(out.activeTools).toEqual([]);
   });
 });

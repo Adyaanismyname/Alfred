@@ -355,7 +355,8 @@ async function buildInitialMessages(
           buildCatalog(
             tools.flatMap((t) => {
               const p = d.registry.get(t.name);
-              return p && p.risk !== 'restricted'
+              // tools offered from the start are callable already: the catalog lists only what has to be loaded
+              return p && p.risk !== 'restricted' && !p.alwaysOffered
                 ? [{ name: t.name, description: p.description }]
                 : [];
             }),

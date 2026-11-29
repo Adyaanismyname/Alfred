@@ -190,16 +190,18 @@ dbDescribe('live evaluation plumbing', () => {
     expect(base.llm.requests[3]!.messages[0]!.content as string).not.toMatch(/RECENT ACTIONS/);
   });
 
-  it('catalog mode offers only use_tools first, loads schemas on request, and rebuilds them after an approval pause', async () => {
+  it('catalog mode starts with use_tools and the calculator, loads schemas on request, and rebuilds them after an approval pause', async () => {
     const { llm, r } = await run('D04', 'catalog', [
       call('use_tools', { names: ['responsibility_add'] }),
       call('responsibility_add', { title: 'grab the parcel', due: '2026-01-01T18:00' }),
       { text: 'ok' },
     ]);
-    expect(llm.requests[0]!.tools!.map((t) => t.name)).toEqual(['use_tools']);
+    expect(llm.requests[0]!.tools!.map((t) => t.name)).toEqual(['use_tools', 'util_calculate']);
+    // a tool that is already callable is not also listed as one to load
+    expect(llm.requests[0]!.messages[0]!.content).not.toMatch(/- util_calculate:/);
     expect(llm.requests[1]!.tools!.map((t) => t.name)).toContain('responsibility_add');
     expect(llm.requests[0]!.messages[0]!.content as string).toMatch(
-      /YOUR TOOLS \(catalog\)[\s\S]*responsibility_add/,
+      /TOOL DISCOVERY[\s\S]*responsibility_add/,
     );
     expect(r.turns[0]!.record.toolCalls.map((c) => c.tool)).toContain('responsibility_add');
   });

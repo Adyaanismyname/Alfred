@@ -31,6 +31,13 @@ the two Groq models: four-call tasks finish at up to about 6,000 tokens a reques
 7,600 the third call is refused. Not verified: real models' tool choice and memory with less context
 (`pnpm eval:live`).
 
+## The calculator is offered, not demanded (2026-11-30)
+
+The prompt no longer requires `util_calculate`, and in catalog mode it is always offered (`alwaysOffered` in the tool
+manifest), so using it never needs a load step. No rule asks for the date tool either. The catalog now says that
+an entry is not a callable function until loaded, and no longer says loading is free. Not verified: how often real models now get arithmetic wrong
+(`pnpm eval:live`).
+
 ## Two models per provider (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
 
 Route order: Groq 120B, Groq 20B, Cloudflare 120B (up to `CLOUDFLARE_LARGE_MODEL_SHARE` of the daily budget),

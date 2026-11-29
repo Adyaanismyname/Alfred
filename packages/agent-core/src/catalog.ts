@@ -8,7 +8,7 @@ export const USE_TOOLS = 'use_tools';
 export const USE_TOOLS_DEF: LlmToolDef = {
   name: USE_TOOLS,
   description:
-    "Load the full definitions of tools from your tool catalog so that you can call them. Load every tool you intend to use (in one call) before using it. Loading is free and needs nobody's permission; unused tools just cost nothing.",
+    "Load the full definitions of tools from your tool catalog so that you can call them. Load every tool you intend to use, in one call, before using it. It needs nobody's permission.",
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -25,7 +25,10 @@ export function buildCatalog(tools: Array<{ name: string; description: string }>
     return s.length > 100 ? s.slice(0, 97) + '...' : s;
   };
   return [
-    'YOUR TOOLS (catalog). All of these are available to you: load what you need with use_tools and then call it, without asking the owner first. A tool you are already offered needs no loading. Where an action needs their approval, calling its tool is what asks them.',
+    'TOOL DISCOVERY',
+    'The catalog below lists capabilities you can load. A catalog entry is not a callable function: only call functions whose full definitions are provided in the current request.',
+    'To use any other capability, call use_tools with its name first (you may load several in one call), then call it normally without asking the owner. Where an action needs their approval, calling its tool is what asks them.',
+    'Use tools when they are useful or necessary. Simple conversation, general knowledge and straightforward reasoning need no tool calls.',
     ...tools.map((t) => `- ${t.name}: ${first(t.description)}`),
   ].join('\n');
 }
