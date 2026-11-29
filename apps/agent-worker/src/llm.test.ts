@@ -36,6 +36,7 @@ const env = (over: Partial<LlmEnv> = {}): LlmEnv => ({
   CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: 1,
   CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS: 1,
   CLOUDFLARE_DAILY_NEURON_BUDGET: 9000,
+  CLOUDFLARE_LARGE_MODEL_SHARE: 0.5,
   CLOUDFLARE_REQUEST_TIMEOUT_MS: 1000,
   ...over,
 });
@@ -53,16 +54,42 @@ const names = async (e: LlmEnv, d = deps()) =>
   (await buildLlm(e, d)).routes.map((r) => `${r.provider}:${r.model('chat')}`);
 
 describe('provider configuration', () => {
-  it('orders Groq, then Cloudflare, then the smaller Groq model', async () => {
-    expect(
-      await names(
-        env({
-          GROQ_MODEL_FALLBACK: 's',
-          GROQ_PRICE_FALLBACK_INPUT_PER_MTOK: 0,
-          GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK: 0,
-        }),
-      ),
-    ).toEqual(['groq:g', 'cloudflare:cf-model', 'groq:s']);
+  const four = {
+    GROQ_MODEL_FALLBACK: 's',
+    GROQ_PRICE_FALLBACK_INPUT_PER_MTOK: 0,
+    GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK: 0,
+    CLOUDFLARE_MODEL_SMALL: 'cf-small',
+    CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS: 1,
+    CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS: 1,
+  };
+
+  it('uses both Groq models before Cloudflare, and the main Cloudflare model before the small one', async () => {
+    expect(await names(env(four))).toEqual([
+      'groq:g',
+      'groq:s',
+      'cloudflare:cf-model',
+      'cloudflare:cf-small',
+    ]);
+  });
+
+  it('both Cloudflare models draw on one allowance; the main one only on its share of it', async () => {
+    const d = deps();
+    const { routes } = await buildLlm(env(four), d);
+    const [large, small] = routes.filter((r) => r.provider === 'cloudflare');
+    const ask = { profile: 'chat' as const, messages: [], maxOutputTokens: 1 };
+    const spend = (neurons: number) =>
+      d.usage.add('cloudflare', new Date().toISOString().slice(0, 10), { neurons });
+    await spend(4500); // half of 9000
+    expect(await large!.hasRoom!(ask, 'interactive')).toBe(false);
+    expect(await small!.hasRoom!(ask, 'interactive')).toBe(true);
+    await spend(4500);
+    expect(await small!.hasRoom!(ask, 'interactive')).toBe(false);
+  });
+
+  it('refuses a second Cloudflare model without its neuron rates', async () => {
+    await expect(names(env({ CLOUDFLARE_MODEL_SMALL: 'cf-small' }))).rejects.toThrow(
+      'CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS',
+    );
   });
 
   it('a leftover tools provider no longer goes first, stays a fallback, and still needs consent', async () => {

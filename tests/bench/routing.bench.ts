@@ -1,5 +1,5 @@
 /**
- * Capacity routing against Groq alone and Cloudflare alone, on identical multi-turn agentic workloads.
+ * Capacity routing (one model or two) against Groq alone and Cloudflare alone, on identical multi-turn agentic workloads.
  *
  * SIMULATED: the two providers and the clock are models; nothing is sent anywhere. Everything between the agent loop and
  * the wire is the production code (buildLlm: Groq SDK adapter, Cloudflare HTTP adapter, router, capacity gates, neuron
@@ -25,8 +25,15 @@ import { buildLlm, type LlmEnv } from '../../apps/agent-worker/src/llm.js';
 
 // Published free-plan limits and rates (docs/PROVIDERS.md).
 const GROQ = { tpm: 8000, tpd: 200_000, rpm: 30 };
-const NEURONS = { in: 31_818, out: 68_182, free: 10_000 };
-// Fitted by eye to 11 calls from production run reports: Groq 0.55–1.0 s, Cloudflare 1.4–13 s.
+const BIG = 'gpt-oss-120b';
+const SMALL = 'gpt-oss-20b';
+const NEURONS: Record<string, { in: number; out: number }> = {
+  [BIG]: { in: 31_818, out: 68_182 },
+  [SMALL]: { in: 18_182, out: 27_273 },
+};
+const FREE_NEURONS = 10_000;
+// Fitted by eye to 11 calls of the 120b from production run reports: Groq 0.55–1.0 s, Cloudflare 1.4–13 s. The 20b is
+// assumed to be no faster.
 const LATENCY = {
   groq: (out: number) => 400 + 2.5 * out,
   cloudflare: (out: number) => 900 + 11 * out,
@@ -56,10 +63,14 @@ function bucket(limit: number, windowMs: number) {
 }
 
 function providers() {
-  const tpm = bucket(GROQ.tpm, 60_000);
-  const tpd = bucket(GROQ.tpd, 86_400_000);
-  const rpm = bucket(GROQ.rpm, 60_000);
-  const used = { groqTokens: 0, neurons: 0, groq: 0, cloudflare: 0, refused: 0 };
+  // Groq limits each model separately
+  const limits = () => ({
+    tpm: bucket(GROQ.tpm, 60_000),
+    tpd: bucket(GROQ.tpd, 86_400_000),
+    rpm: bucket(GROQ.rpm, 60_000),
+  });
+  const perModel = { [BIG]: limits(), [SMALL]: limits() };
+  const used = { groqTokens: 0, neurons: 0, refused: 0, small: 0, groq: 0, cloudflare: 0 };
   let reply: LlmResponse;
   const size = (body: { messages: unknown; tools?: unknown }) =>
     Math.ceil(JSON.stringify([body.messages, body.tools ?? []]).length / 4);
@@ -82,11 +93,13 @@ function providers() {
   const usage = (input: number) => ({ prompt_tokens: input, completion_tokens: out() });
 
   const groq: GroqLike = {
-    models: { list: async () => ({ data: [{ id: 'gpt-oss-120b' }] }) },
+    models: { list: async () => ({ data: [{ id: BIG }, { id: SMALL }] }) },
     chat: {
       completions: {
         create: (body: unknown) => {
           const answer = async () => {
+            const { model } = body as { model: string };
+            const { tpm, tpd, rpm } = perModel[model]!;
             const input = size(body as { messages: unknown });
             if (input > GROQ.tpm)
               throw new LlmError('request too large', 'bad_request', { status: 413 });
@@ -101,6 +114,7 @@ function providers() {
             for (const b of [tpm, tpd]) b.take(input + out());
             rpm.take(1);
             used.groq++;
+            if (model === SMALL) used.small++;
             used.groqTokens += input + out();
             const headers = new Headers({
               'x-ratelimit-limit-tokens': String(GROQ.tpm),
@@ -115,14 +129,17 @@ function providers() {
     },
   };
   const cloudflare = (async (_url: unknown, init: RequestInit) => {
-    const input = size(JSON.parse(String(init.body)));
-    const cost = Math.ceil((input * NEURONS.in + out() * NEURONS.out) / 1e6);
-    if (used.neurons + cost > NEURONS.free)
+    const body = JSON.parse(String(init.body)) as { model: string; messages: unknown };
+    const rate = NEURONS[body.model]!;
+    const input = size(body);
+    const cost = Math.ceil((input * rate.in + out() * rate.out) / 1e6);
+    if (used.neurons + cost > FREE_NEURONS)
       return new Response(JSON.stringify({ errors: [{ code: 3036, message: 'used up' }] }), {
         status: 429,
       });
     used.neurons += cost;
     used.cloudflare++;
+    if (body.model === SMALL) used.small++;
     pass(LATENCY.cloudflare(out()));
     return Response.json({ choices: [wire()], usage: usage(input) });
   }) as typeof fetch;
@@ -132,8 +149,8 @@ function providers() {
 
 const env = (over: Partial<LlmEnv>): LlmEnv => ({
   GROQ_API_KEY: 'simulated',
-  GROQ_MODEL_FAST: 'gpt-oss-120b',
-  GROQ_MODEL_REASONING: 'gpt-oss-120b',
+  GROQ_MODEL_FAST: BIG,
+  GROQ_MODEL_REASONING: BIG,
   GROQ_PRICE_FAST_INPUT_PER_MTOK: 0,
   GROQ_PRICE_FAST_OUTPUT_PER_MTOK: 0,
   GROQ_PRICE_REASONING_INPUT_PER_MTOK: 0,
@@ -158,19 +175,32 @@ const env = (over: Partial<LlmEnv>): LlmEnv => ({
   CLOUDFLARE_THINKING: 'default',
   CLOUDFLARE_ACCOUNT_ID: 'simulated',
   CLOUDFLARE_API_TOKEN: 'simulated',
-  CLOUDFLARE_MODEL_CHAT: 'gpt-oss-120b',
-  CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: NEURONS.in,
-  CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS: NEURONS.out,
+  CLOUDFLARE_MODEL_CHAT: BIG,
+  CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: NEURONS[BIG]!.in,
+  CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS: NEURONS[BIG]!.out,
+  CLOUDFLARE_LARGE_MODEL_SHARE: 0.5,
   CLOUDFLARE_DAILY_NEURON_BUDGET: 9000,
   CLOUDFLARE_REQUEST_TIMEOUT_MS: 60_000,
   ...over,
 });
+
+const TWO_MODELS: Partial<LlmEnv> = {
+  GROQ_MODEL_FALLBACK: SMALL,
+  GROQ_PRICE_FALLBACK_INPUT_PER_MTOK: 0,
+  GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK: 0,
+  CLOUDFLARE_MODEL_SMALL: SMALL,
+  CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS: NEURONS[SMALL]!.in,
+  CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS: NEURONS[SMALL]!.out,
+};
 
 const CONFIGURATIONS: Array<[string, Partial<LlmEnv>]> = [
   ['groq only', { LLM_PROVIDER_FALLBACKS: '' }],
   ['groq only, waits 2 min', { LLM_PROVIDER_FALLBACKS: '', LLM_ROUTING_MAX_WAIT_MS: 120_000 }],
   ['cloudflare only', { LLM_PROVIDER_PRIMARY: 'cloudflare', LLM_PROVIDER_FALLBACKS: '' }],
   ['routed', {}],
+  ['120b + 20b', TWO_MODELS],
+  ['120b + 20b, cf 120b share 0', { ...TWO_MODELS, CLOUDFLARE_LARGE_MODEL_SHARE: 0 }],
+  ['120b + 20b, cf 120b share 1', { ...TWO_MODELS, CLOUDFLARE_LARGE_MODEL_SHARE: 1 }],
   // the same router, accepting a longer wait for Groq before spending Cloudflare's allowance
   ['routed, prefers Groq 10 s', { LLM_ROUTING_PREFER_PRIMARY_MS: 10_000 }],
   ['routed, prefers Groq 20 s', { LLM_ROUTING_PREFER_PRIMARY_MS: 20_000 }],
@@ -251,6 +281,7 @@ async function simulate(w: (typeof WORKLOADS)[number], over: Partial<LlmEnv>) {
       'waited on limits s': secs(waited),
       'groq calls': sim.used.groq,
       'cf calls': sim.used.cloudflare,
+      '20b calls': sim.used.small,
       'groq tokens': sim.used.groqTokens,
       'neurons (of 10k)': sim.used.neurons,
       '429s': sim.used.refused,
@@ -272,11 +303,12 @@ describe('capacity routing benchmark (SIMULATED providers and clock)', () => {
         const routed = results.get('routed')!;
         for (const [name, r] of results) {
           expect(r.neurons, `${w.name} / ${name}: free allowance`).toBeLessThanOrEqual(10_000);
-          if (!name.startsWith('routed'))
+          if (name.endsWith('only') || name.endsWith('2 min'))
             expect(routed.succeeded, `${w.name} / routed vs ${name}`).toBeGreaterThanOrEqual(
               r.succeeded,
             );
         }
+        expect(results.get('120b + 20b')!.succeeded).toBeGreaterThanOrEqual(routed.succeeded);
       }
     } finally {
       vi.useRealTimers();

@@ -16,6 +16,8 @@ export interface CloudflareConfig {
 
 /** The daily free allocation is used up (resets 00:00 UTC). */
 export const CF_ALLOCATION_USED = '3036';
+/** Production sends this one for the same thing; the errors page lists 3036. */
+const CF_ALLOCATION_USED_ALSO = '4006';
 const CF_OUT_OF_CAPACITY = '3040';
 
 export function cloudflareConfig(c: CloudflareConfig): OpenAiCompatibleConfig {
@@ -38,10 +40,10 @@ export function cloudflareConfig(c: CloudflareConfig): OpenAiCompatibleConfig {
       ...(c.thinking === 'off' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
     },
     classify: (f) => {
-      if (f.code === CF_ALLOCATION_USED)
+      if (f.code === CF_ALLOCATION_USED || f.code === CF_ALLOCATION_USED_ALSO)
         return new LlmError('cloudflare daily free allocation used up', 'rate_limit', {
           status: f.status,
-          code: f.code,
+          code: CF_ALLOCATION_USED, // the one code the budget watches for
           retryAfterMs: msToUtcMidnight(Date.now()),
         });
       if (f.code === CF_OUT_OF_CAPACITY)

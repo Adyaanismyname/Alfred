@@ -401,6 +401,19 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     }
   };
 
+  // A resumed run (after an approval or a restart) remembers the changes it already made, so the same one is refused
+  // again, whichever model asks for it.
+  const asked = new Map(
+    messages.flatMap((m) =>
+      m.role === 'assistant' ? (m.toolCalls ?? []).map((t) => [t.id, t] as const) : [],
+    ),
+  );
+  for (const e of ledger.all) {
+    const call = e.write ? asked.get(e.toolCallId) : undefined;
+    const args = call && parseArgs(call.arguments);
+    if (call && args) seen.set(`${call.name}:${canonicalJson(args)}`, 1);
+  }
+
   const prepare = async (call: LlmToolCall): Promise<Prepared> => {
     await emit({
       type: 'tool.requested',

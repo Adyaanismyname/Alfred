@@ -548,7 +548,7 @@ export class DiagnosticsController {
 
     // Why each provider was chosen, and how the estimate compared with what the provider reported.
     const routing = await p.$queryRaw<unknown[]>`
-      SELECT data->>'provider' AS provider, data->'routing'->>'why' AS why,
+      SELECT data->>'provider' AS provider, data->>'model' AS model, data->'routing'->>'why' AS why,
              data->'routing'->>'priority' AS priority, count(*)::int AS calls,
              round(avg((data->'routing'->>'estimatedInputTokens')::int))::int AS "avgEstimatedIn",
              round(avg((data->>'inputTokens')::int))::int AS "avgActualIn",
@@ -560,10 +560,10 @@ export class DiagnosticsController {
              percentile_cont(0.5) WITHIN GROUP (ORDER BY (data->>'latencyMs')::int)::int AS "p50LatencyMs",
              coalesce(sum((data->>'waitedMs')::int), 0)::int AS "totalWaitedMs"
       FROM task_events WHERE type = 'agent.llm' AND at > ${since} AND data ? 'routing'
-      GROUP BY 1, 2, 3 ORDER BY calls DESC`;
+      GROUP BY 1, 2, 3, 4 ORDER BY calls DESC`;
 
     const recentRouting = await p.$queryRaw<unknown[]>`
-      SELECT at, data->>'provider' AS provider, (data->>'inputTokens')::int AS "inputTokens",
+      SELECT at, data->>'provider' AS provider, data->>'model' AS model, (data->>'inputTokens')::int AS "inputTokens",
              (data->>'outputTokens')::int AS "outputTokens", (data->>'neurons')::int AS neurons,
              (data->>'latencyMs')::int AS "latencyMs", (data->>'waitedMs')::int AS "waitedMs",
              data->'routing' AS routing

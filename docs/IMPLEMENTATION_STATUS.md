@@ -17,6 +17,16 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
 
+## Two models per provider (2026-11-29; see [PROVIDERS.md](./PROVIDERS.md))
+
+Route order: Groq 120B, Groq 20B, Cloudflare 120B (up to `CLOUDFLARE_LARGE_MODEL_SHARE` of the daily budget),
+Cloudflare 20B. Both Cloudflare models share one account allowance. Cloudflare's production "allocation used" code
+(4006) now stops it for the day. Needs the new env variables in Dokploy. A resumed run now refuses to repeat a change
+it made before pausing (it forgot, so a model could redo a reminder or note after an approval).
+
+Verified: unit tests, build, lint, simulated benchmark (heavy day: 72 of 108 calls through, from 37). Not verified:
+either 20B against the real providers, or its answer quality.
+
 ## Claude Code as a delegated coding agent (2026-12-02; see [CODING.md](./CODING.md))
 
 🟡 **Tested with a scripted stand-in for Claude Code (real git, Postgres, Redis, MCP, HTTP) and a fake GitHub API. Not

@@ -132,58 +132,80 @@ function groqRoute(env: LlmEnv, d: LlmDeps, only?: { model: string; in: number; 
   return { groq, route: route satisfies Route };
 }
 
-function cloudflareRoute(env: LlmEnv, d: LlmDeps): Route | undefined {
+/** One route per configured model: the main one first, then the cheaper one. Both draw on the account's allowance. */
+function cloudflareRoutes(env: LlmEnv, d: LlmDeps): Route[] {
   if (!env.CLOUDFLARE_ENABLED) {
     d.log.warn('cloudflare is listed as a provider but CLOUDFLARE_ENABLED is not true: skipped');
-    return undefined;
+    return [];
   }
   // Every request carries chat history and memory, so there is no "non-private" request to send without consent.
   if (!env.CLOUDFLARE_ALLOW_PRIVATE_DATA) {
     d.log.warn(
       'cloudflare is NOT used: requests carry your chat history, memory, mail and LMS data. Set CLOUDFLARE_ALLOW_PRIVATE_DATA=true to allow sending them to Cloudflare',
     );
-    return undefined;
+    return [];
   }
   const need = <K extends keyof LlmEnv>(k: K) => {
     const v = env[k];
     if (v === undefined || v === '') throw new Error(`CLOUDFLARE_ENABLED=true needs ${String(k)}`);
     return v as NonNullable<LlmEnv[K]>;
   };
-  const model = need('CLOUDFLARE_MODEL_CHAT');
   const limit = env.CLOUDFLARE_DAILY_NEURON_BUDGET;
   if (env.LLM_FREE_ONLY && limit > CLOUDFLARE_FREE_NEURONS)
     throw new Error(
       `LLM_FREE_ONLY=true: CLOUDFLARE_DAILY_NEURON_BUDGET may not exceed the free ${CLOUDFLARE_FREE_NEURONS}`,
     );
-  const base = perModel(
-    'cloudflare',
-    cloudflareProvider({
-      accountId: need('CLOUDFLARE_ACCOUNT_ID'),
-      apiToken: need('CLOUDFLARE_API_TOKEN'),
-      model,
-      timeoutMs: env.CLOUDFLARE_REQUEST_TIMEOUT_MS,
-      thinking: env.CLOUDFLARE_THINKING,
-      fetch: d.fetch,
-    }),
-    () => model,
-    env,
-    d,
-    { expectedLatencyMs: env.CLOUDFLARE_EXPECTED_LATENCY_MS },
-  );
-  const budget = new NeuronBudgetProvider(base.llm, d.usage, {
-    route: `cloudflare:${model}`,
-    limit,
-    reserve: env.LLM_BACKGROUND_RESERVE,
-    neuronsPerMInput: need('CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS'),
-    neuronsPerMOutput: need('CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS'),
-    now: d.now,
-  });
-  return {
-    ...base,
-    llm: budget,
-    hasRoom: (req, priority) => budget.hasRoom(req, priority),
-    neurons: (e) => budget.expected(e),
+  const accountId = need('CLOUDFLARE_ACCOUNT_ID');
+  const apiToken = need('CLOUDFLARE_API_TOKEN');
+  const route = (model: string, perMInput: number, perMOutput: number, share: number): Route => {
+    const base = perModel(
+      'cloudflare',
+      cloudflareProvider({
+        accountId,
+        apiToken,
+        model,
+        timeoutMs: env.CLOUDFLARE_REQUEST_TIMEOUT_MS,
+        thinking: env.CLOUDFLARE_THINKING,
+        fetch: d.fetch,
+      }),
+      () => model,
+      env,
+      d,
+      { expectedLatencyMs: env.CLOUDFLARE_EXPECTED_LATENCY_MS },
+    );
+    const budget = new NeuronBudgetProvider(base.llm, d.usage, {
+      route: 'cloudflare', // one allowance for the account, whichever model spends it
+      limit,
+      share,
+      reserve: env.LLM_BACKGROUND_RESERVE,
+      neuronsPerMInput: perMInput,
+      neuronsPerMOutput: perMOutput,
+      now: d.now,
+    });
+    return {
+      ...base,
+      llm: budget,
+      hasRoom: (req, priority) => budget.hasRoom(req, priority),
+      neurons: (e) => budget.expected(e),
+    };
   };
+  const small = env.CLOUDFLARE_MODEL_SMALL;
+  const large = route(
+    need('CLOUDFLARE_MODEL_CHAT'),
+    need('CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS'),
+    need('CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS'),
+    small ? env.CLOUDFLARE_LARGE_MODEL_SHARE : 1,
+  );
+  if (!small) return [large];
+  return [
+    large,
+    route(
+      small,
+      need('CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS'),
+      need('CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS'),
+      1,
+    ),
+  ];
 }
 
 export async function buildLlm(env: LlmEnv, d: LlmDeps) {
@@ -202,21 +224,7 @@ export async function buildLlm(env: LlmEnv, d: LlmDeps) {
   const tools = env.LLM_PROVIDER_TOOLS?.trim();
   if (tools && !order.includes(tools)) order.push(tools);
   const main = groqRoute(env, d);
-  const PROVIDERS: Record<string, () => Route | undefined> = {
-    groq: () => main.route,
-    cloudflare: () => cloudflareRoute(env, d),
-  };
-  const routes = order.flatMap((name) => {
-    const make = PROVIDERS[name];
-    if (!make)
-      throw new Error(
-        `unknown inference provider "${name}" (known: ${Object.keys(PROVIDERS).join(', ')})`,
-      );
-    return make() ?? [];
-  });
-  if (env.CLOUDFLARE_ENABLED && !order.includes('cloudflare'))
-    d.log.warn('CLOUDFLARE_ENABLED=true but no LLM_PROVIDER_* setting names cloudflare');
-  // A smaller Groq model as the last resort (its limits are separate).
+  // A second Groq model, tried whenever the main one has no capacity (Groq limits each model separately).
   let spare: ReturnType<typeof groqRoute> | undefined;
   if (env.GROQ_MODEL_FALLBACK && order.includes('groq')) {
     if (
@@ -231,8 +239,21 @@ export async function buildLlm(env: LlmEnv, d: LlmDeps) {
       in: env.GROQ_PRICE_FALLBACK_INPUT_PER_MTOK,
       out: env.GROQ_PRICE_FALLBACK_OUTPUT_PER_MTOK,
     });
-    routes.push(spare.route);
   }
+  const PROVIDERS: Record<string, () => Route[]> = {
+    groq: () => [main.route, ...(spare ? [spare.route] : [])],
+    cloudflare: () => cloudflareRoutes(env, d),
+  };
+  const routes = order.flatMap((name) => {
+    const make = PROVIDERS[name];
+    if (!make)
+      throw new Error(
+        `unknown inference provider "${name}" (known: ${Object.keys(PROVIDERS).join(', ')})`,
+      );
+    return make();
+  });
+  if (env.CLOUDFLARE_ENABLED && !order.includes('cloudflare'))
+    d.log.warn('CLOUDFLARE_ENABLED=true but no LLM_PROVIDER_* setting names cloudflare');
   if (!routes.length) throw new Error('no usable inference provider: see the warnings above');
 
   // Refuse to start on a model Groq does not list. If Groq itself is unreachable, start anyway when another
