@@ -44,9 +44,13 @@ export interface LinkInfo {
   selfIds?: string[];
 }
 
+/** What WhatsApp later reported about a message it had accepted (where the provider passes receipts on). */
+export type Receipt = 'delivered' | 'read' | 'failed';
+
 export interface TransportHandlers {
   onMessage(m: InboundMessage): Promise<void>;
   onLink(info: LinkInfo): void;
+  onReceipt?(providerMessageId: string, receipt: Receipt): Promise<void>;
 }
 
 export interface OutFile {

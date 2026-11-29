@@ -57,7 +57,8 @@ tested yet** (no credentials were used). Run the diagnostic below first.
 - "what do I have to do for the linked list lab?" (instructions, files, your submission status, checked live)
 - "summarise the lecture 3 slides", "what does the syllabus say about late submissions?" (reads PDF/DOCX/PPTX/text
   and returns only the relevant passages, with page/slide references)
-- "send me the lab 3 handout" (the file arrives as a WhatsApp document)
+- "send me the lab 3 handout", "send me the PowerPoint for lecture 10" (the file arrives as a WhatsApp document);
+  "find the latest Big Data lecture" then "send it"
 - "any announcements in CS101?", "how am I doing in data structures?", "refresh the LMS"
 
 ## What it reads (Moodle functions)
@@ -96,8 +97,11 @@ Not used: completion-status functions (course progress comes from the course lis
 - **Load on the LMS**: at most 3 parallel requests, retries only for transient errors, live submission-status checks
   only for current work (older items once a day), course contents only when Moodle reports a change (full re-read
   every 6 h), past courses listed but not deep-synced, a hard cap of 800 requests per sync.
-- **Files** are downloaded only on demand, at most 20 MB each, once per Moodle file version, and kept in Alfred's
-  storage up to 300 MB (oldest evicted). Only files Moodle itself listed, on the LMS origin, are ever fetched.
+- **Files** are downloaded only on demand, once per Moodle file version, into Alfred's file storage (size limit,
+  quota and retention: `ARTIFACT_MAX_MB` 25, `ARTIFACT_QUOTA_MB` 500, `ARTIFACT_RETENTION_DAYS` 30; least recently used
+  downloads are evicted first). Only files Moodle itself listed, on the LMS origin, are ever fetched; a redirect is
+  refused rather than followed, so the token never goes anywhere else. Course files, assignment attachments and
+  announcement attachments are all covered. Up to 10 can be sent in one request.
 
 ## Notifications (all deterministic, no model involved)
 

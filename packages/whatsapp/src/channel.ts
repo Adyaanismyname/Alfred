@@ -120,6 +120,7 @@ export class WhatsAppChannel {
           );
       },
       onLink: (info) => void this.onLink(info),
+      onReceipt: (id, receipt) => this.outbox.recordReceipt(id, receipt),
     });
   }
 

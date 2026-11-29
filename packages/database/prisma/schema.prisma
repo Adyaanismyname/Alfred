@@ -814,7 +814,11 @@ model ChannelOutbound {
   availableAt       DateTime       @default(now()) @db.Timestamptz(3)
   lastError         String?
   providerMessageId String?
+  /// When the provider accepted it (SENT). Not proof that it reached the phone: see deliveredAt.
   sentAt            DateTime?      @db.Timestamptz(3)
+  /// Receipt reported by WhatsApp after acceptance: delivered | read | failed. Null = no receipt (yet, or unsupported).
+  delivery          String?
+  deliveredAt       DateTime?      @db.Timestamptz(3)
   createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
   @@index([status, availableAt])
@@ -822,12 +826,19 @@ model ChannelOutbound {
   @@map("channel_outbound")
 }
 
-/// A file received from the owner or produced by Alfred (reports, exports). Bytes live in Postgres:
-/// single user, small volume, one place to back up.
+/// An artifact: a file received from the owner, downloaded from an integration (LMS, Gmail) or produced by Alfred.
+/// Bytes live in Postgres: single user, small volume, persistent across deploys, one place to back up. Written only
+/// through ArtifactStore (@alfred/integrations), which enforces size limits, dedupe, quota and retention.
 model Attachment {
   id         String   @id @default(uuid()) @db.Uuid
   /// IN | OUT
   direction  String
+  /// whatsapp (owner upload) | lms | gmail | generated
+  source     String   @default("whatsapp")
+  /// Where it came from, e.g. the LMS record id or `<gmail message id>/<part id>`. Never a URL or a token.
+  sourceRef  String?
+  /// Deleted after this (downloaded copies only: they can be fetched again). Null = kept.
+  expiresAt  DateTime? @db.Timestamptz(3)
   filename   String
   mimeType   String
   sizeBytes  Int
@@ -840,6 +851,8 @@ model Attachment {
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([createdAt(sort: Desc)])
+  @@index([source, sourceRef])
+  @@index([sha256])
   @@map("attachments")
 }
 

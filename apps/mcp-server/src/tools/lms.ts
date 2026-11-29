@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { AcademicRecord, Prisma } from '@alfred/database';
@@ -25,7 +24,9 @@ import {
   passages,
   resolveCourse,
   type LmsToolDeps,
+  type StoredDoc,
 } from './lms-store.js';
+import { DELIVERY_NOTE, sendFilesToOwner } from './delivery.js';
 
 export type { LmsToolDeps } from './lms-store.js';
 
@@ -755,7 +756,7 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
           offset: 0,
           hasMore: false,
         };
-      const format = doc.source?.replace(/^lms:/, '') ?? null;
+      const format = doc.source;
       if (query) {
         const ps = passages(doc.text, query);
         return {
@@ -788,32 +789,72 @@ export function registerLmsTools(server: McpServer, deps: ServerDeps, d: LmsTool
 
   defineTool(server, deps, {
     name: 'lms_send_document',
-    title: 'Send a course document on WhatsApp',
-    input: z.object({ id: S.min(1).max(600), caption: S.max(500).optional() }),
-    output: z.object({ queued: z.boolean(), filename: S, sizeBytes: z.number(), note: S }),
-    handler: async ({ id, caption }, ctx) => {
-      const r = await documentRecord(d, id);
-      const doc = await ensureDocument(d, r);
-      // Only ever to the owner's own chat (recipient null); idempotent per run.
-      await p.channelOutbound.createMany({
-        data: [
-          {
-            dedupeKey: `lmsdoc:${r.id}:${ctx.correlationId ?? randomUUID()}`,
-            kind: 'report',
-            refType: 'attachment',
-            refId: doc.attachmentId,
-            attachmentId: doc.attachmentId,
-            text: caption,
-          },
-        ],
-        skipDuplicates: true,
-      });
-      return {
-        queued: true,
-        filename: doc.filename,
-        sizeBytes: doc.sizeBytes,
-        note: "Queued for delivery to the owner's WhatsApp. Delivery is asynchronous; do not say it has arrived.",
-      };
+    title: 'Send course documents on WhatsApp',
+    input: z.object({
+      ids: z
+        .array(S.min(1).max(600))
+        .min(1)
+        .max(10)
+        .describe(
+          'file ids from lms_search_materials, lms_course_overview or lms_assignment_details',
+        ),
+      caption: S.max(500).optional().describe('shown under the first file'),
+    }),
+    output: z.object({
+      files: z.array(
+        z.object({
+          id: S,
+          filename: N,
+          course: N,
+          sizeBytes: Num,
+          status: z.enum(['sent', 'delivered', 'read', 'queued', 'failed']),
+          error: N,
+        }),
+      ),
+      ok: z.boolean().describe('false if any file failed'),
+      note: S,
+    }),
+    handler: async ({ ids, caption }, ctx) => {
+      const ready: Array<{ id: string; course: string; doc: StoredDoc }> = [];
+      const failed: Array<{ id: string; error: string }> = [];
+      // One by one: each download is size-checked and stored before the next starts.
+      for (const id of [...new Set(ids)]) {
+        try {
+          const r = await documentRecord(d, id);
+          ready.push({ id, course: courseLabel(r.course), doc: await ensureDocument(d, r) });
+        } catch (e) {
+          if (!(e instanceof ToolInputError)) throw e;
+          failed.push({ id, error: e.message });
+        }
+      }
+      if (!ready.length) throw new ToolInputError(failed.map((f) => f.error).join('; '));
+      const sent = await sendFilesToOwner(
+        p,
+        ready.map((f, i) => ({
+          attachmentId: f.doc.attachmentId,
+          key: `lmsdoc:${f.doc.attachmentId}`,
+          caption: i === 0 ? caption : undefined,
+        })),
+        { correlationId: ctx.correlationId, outboundChanged: d.outboundChanged },
+      );
+      const files = [
+        ...ready.map((f) => ({
+          id: f.id,
+          filename: f.doc.filename,
+          course: f.course,
+          sizeBytes: f.doc.sizeBytes,
+          ...sent.get(`lmsdoc:${f.doc.attachmentId}`)!,
+        })),
+        ...failed.map((f) => ({
+          id: f.id,
+          filename: null,
+          course: null,
+          sizeBytes: null,
+          status: 'failed' as const,
+          error: f.error,
+        })),
+      ];
+      return { files, ok: files.every((f) => f.status !== 'failed'), note: DELIVERY_NOTE };
     },
   });
 

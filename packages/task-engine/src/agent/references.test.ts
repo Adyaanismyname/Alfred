@@ -23,4 +23,13 @@ describe('references carried between requests', () => {
       'messages[2].id=m2',
     ]);
   });
+
+  it('carries the ids of found and downloaded files to a follow-up ("send it"), not their names', () => {
+    expect(
+      referencesIn({
+        results: [{ id: 'rec-12', title: 'Lecture 12: Spark Streaming', filename: 'L12.pptx' }],
+        files: [{ id: 'art-1', part: '1', filename: 'Assignment 3.pdf' }],
+      }),
+    ).toEqual(['results[1].id=rec-12', 'files[1].id=art-1']);
+  });
 });

@@ -84,7 +84,10 @@ export class WahaTransport implements WhatsAppTransport {
     this.h?.onLink(this.info);
   }
 
-  private async api(path: string, init: RequestInit & { json?: unknown } = {}): Promise<Response> {
+  private async api(
+    path: string,
+    init: RequestInit & { json?: unknown; timeoutMs?: number } = {},
+  ): Promise<Response> {
     const res = await this.f(`${this.base}${path}`, {
       method: init.method ?? (init.json !== undefined ? 'POST' : 'GET'),
       headers: {
@@ -93,12 +96,12 @@ export class WahaTransport implements WhatsAppTransport {
         ...(init.json !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       body: init.json !== undefined ? JSON.stringify(init.json) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(init.timeoutMs ?? 30_000),
     });
     return res;
   }
-  private async must(path: string, json?: unknown): Promise<Json> {
-    const res = await this.api(path, { json });
+  private async must(path: string, json?: unknown, timeoutMs?: number): Promise<Json> {
+    const res = await this.api(path, { json, timeoutMs });
     if (!res.ok) throw new Error(`WAHA ${path.split('?')[0]} failed with HTTP ${res.status}`);
     return (await res.json().catch(() => ({}))) as Json;
   }
@@ -116,9 +119,9 @@ export class WahaTransport implements WhatsAppTransport {
   }
 
   /** A send failed: the session may have died without a webhook (WAHA itself down), so look. */
-  private async send(path: string, json: unknown): Promise<Json> {
+  private async send(path: string, json: unknown, timeoutMs?: number): Promise<Json> {
     try {
-      return await this.must(path, json);
+      return await this.must(path, json, timeoutMs);
     } catch (e) {
       void this.poll();
       throw e;
@@ -200,6 +203,7 @@ export class WahaTransport implements WhatsAppTransport {
     if (evt.session && evt.session !== this.session) return 200;
     try {
       if (evt.event === 'session.status') await this.onStatus(evt);
+      else if (evt.event === 'message.ack') await this.onAck(evt.payload as Json | undefined);
       else if (evt.event === 'message' || evt.event === 'message.any') {
         const m = await this.toInbound(evt.payload as Json);
         if (m) await this.h?.onMessage(m);
@@ -212,6 +216,14 @@ export class WahaTransport implements WhatsAppTransport {
       return 500; // WAHA retries; the inbox dedupes
     }
     return 200;
+  }
+
+  /** WhatsApp's receipts for messages Alfred sent: -1 error, 1 server, 2 device, 3 read, 4 played. */
+  private async onAck(p: Json | undefined) {
+    if (!p || typeof p.id !== 'string' || p.fromMe === false) return;
+    const ack = Number(p.ack);
+    const r = ack === -1 ? 'failed' : ack === 2 ? 'delivered' : ack >= 3 ? 'read' : null;
+    if (r) await this.h?.onReceipt?.(p.id, r);
   }
 
   private async onStatus(evt: Json) {
@@ -321,12 +333,18 @@ export class WahaTransport implements WhatsAppTransport {
         /* falls back to a plain audio file */
       }
     }
-    const j = await this.send('/api/sendFile', {
-      session: this.session,
-      chatId,
-      caption: o?.caption,
-      file: { mimetype: file.mimetype, filename: file.filename, data },
-    });
+    // Base64 in the body over the private network: WAHA needs no URL it could fetch, and nothing is published.
+    // A large upload takes WAHA longer than a text. Stays under the outbox's 120 s crashed-send window.
+    const j = await this.send(
+      '/api/sendFile',
+      {
+        session: this.session,
+        chatId,
+        caption: o?.caption,
+        file: { mimetype: file.mimetype, filename: file.filename, data },
+      },
+      Math.min(115_000, 60_000 + Math.ceil(file.data.byteLength / 1048576) * 2_000),
+    );
     return { id: this.idOf(j) };
   }
 

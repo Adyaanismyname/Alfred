@@ -1,7 +1,12 @@
 import { createHmac } from 'node:crypto';
 import type { lmsEnv } from '@alfred/config';
 import type { Prisma, PrismaClient } from '@alfred/database';
-import { AccountService, CredentialCipher, type NotificationService } from '@alfred/integrations';
+import {
+  AccountService,
+  ArtifactStore,
+  CredentialCipher,
+  type NotificationService,
+} from '@alfred/integrations';
 import { MoodleClient, MoodleSync, type TokenStore } from '@alfred/integrations/moodle';
 import type { Logger } from '@alfred/observability';
 import type { z } from 'zod';
@@ -26,7 +31,14 @@ function fingerprint(e: LmsEnv): string {
 export async function createLms(
   prisma: PrismaClient,
   e: LmsEnv,
-  o: { timezone: string; log: Logger; notifications?: NotificationService; fetch?: typeof fetch },
+  o: {
+    timezone: string;
+    log: Logger;
+    notifications?: NotificationService;
+    fetch?: typeof fetch;
+    artifacts?: ArtifactStore;
+    outboundChanged?: (ms: number) => Promise<void>;
+  },
 ): Promise<LmsToolDeps> {
   const base = new URL(e.LMS_BASE_URL);
   const fp = fingerprint(e);
@@ -119,5 +131,7 @@ export async function createLms(
     sync,
     timezone: o.timezone,
     intervalMinutes: e.LMS_SYNC_INTERVAL_MINUTES,
+    artifacts: o.artifacts ?? new ArtifactStore(prisma),
+    outboundChanged: o.outboundChanged,
   };
 }

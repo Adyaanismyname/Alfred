@@ -488,8 +488,8 @@ dbDescribe('Moodle LMS integration (fake Moodle, real Postgres, real MCP)', () =
   it('lms_send_document queues the file for the owner only', async () => {
     await lms.sync.run();
     const s = (await ok('lms_search_materials', { query: 'lecture' })).results[0];
-    const r = await ok('lms_send_document', { id: s.id, caption: 'Lecture 1' });
-    expect(r).toMatchObject({ queued: true, filename: 'lecture1.pptx' });
+    const r = await ok('lms_send_document', { ids: [s.id], caption: 'Lecture 1' });
+    expect(r.files[0]).toMatchObject({ id: s.id, filename: 'lecture1.pptx', status: 'queued' });
     const out = await prisma.channelOutbound.findFirstOrThrow({ where: { refType: 'attachment' } });
     expect(out.recipient).toBeNull();
     const att = await prisma.attachment.findUniqueOrThrow({ where: { id: out.attachmentId! } });
@@ -497,6 +497,30 @@ dbDescribe('Moodle LMS integration (fake Moodle, real Postgres, real MCP)', () =
       filename: 'lecture1.pptx',
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     });
+  });
+
+  it('sends several course files in one call, reports a bad id per file, and never downloads twice', async () => {
+    await lms.sync.run();
+    const slides = (await ok('lms_search_materials', { query: 'lecture' })).results[0];
+    const syl = (await ok('lms_search_materials', { query: 'syllabus' })).results[0];
+    const downloads = () => m.wire.filter((w) => w.url.includes('pluginfile')).length;
+    const r = await ok('lms_send_document', { ids: [slides.id, syl.id, 'no-such-file'] });
+    expect(r.files.map((f: any) => [f.filename, f.course, f.status])).toEqual([
+      ['lecture1.pptx', 'CS101', 'queued'],
+      ['syllabus.pdf', 'CS101', 'queued'],
+      [null, null, 'failed'],
+    ]);
+    expect(r.files[2].error).toMatch(/no course file with that id/);
+    const n = downloads();
+    expect(n).toBe(2);
+    await ok('lms_send_document', { ids: [syl.id] }); // "send it again": stored copy, new message
+    expect(downloads()).toBe(n);
+    const out = await prisma.channelOutbound.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(out).toHaveLength(3);
+    expect(out.every((o) => o.recipient === null)).toBe(true);
+    const art = await prisma.attachment.findUniqueOrThrow({ where: { id: out[1]!.attachmentId! } });
+    expect(art).toMatchObject({ source: 'lms', sourceRef: syl.id });
+    expect(art.expiresAt).toBeInstanceOf(Date);
   });
 
   it('course overview, courses, announcements, grades and preferences', async () => {

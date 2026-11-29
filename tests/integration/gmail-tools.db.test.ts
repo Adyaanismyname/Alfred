@@ -3,7 +3,12 @@ import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PrismaClient } from '@alfred/database';
-import { AccountService, CredentialCipher, NotificationService } from '@alfred/integrations';
+import {
+  AccountService,
+  ArtifactStore,
+  CredentialCipher,
+  NotificationService,
+} from '@alfred/integrations';
 import { GmailApi, type RawMessage } from '@alfred/integrations/google';
 import { McpToolClient } from '@alfred/mcp-client';
 import { createLogger } from '@alfred/observability';
@@ -12,6 +17,7 @@ import type { GoogleOAuthService } from '@alfred/integrations/google';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { ScheduledEmailSender } from '../../apps/mcp-server/src/tools/gmail.js';
 import { dbDescribe, resetDb, testPrisma } from '../helpers/db.js';
+import { docx, pdf } from '../helpers/fake-moodle.js';
 
 const TOKEN = 't'.repeat(40);
 const SECRET = 'a'.repeat(40);
@@ -25,6 +31,11 @@ class FakeGmail {
   drafts = new Map<string, RawMessage>();
   failSend: 'none' | 'network' | 'refuse' = 'none';
   sends = 0;
+  files = new Map<string, Buffer>();
+  downloads = 0;
+  tokenExpired = false;
+  /** Messages whose payload is rebuilt on every read (fresh attachment ids, like Gmail). */
+  dynamic = new Map<string, () => RawMessage>();
   private n = 0;
 
   /** RFC 5322 (as built by buildRaw) -> Gmail's parsed payload. */
@@ -68,16 +79,74 @@ class FakeGmail {
     return id;
   }
 
+  /** A professor's email: a PDF sent as octet-stream without extension, a CV in a forwarded email, a logo. */
+  withFiles(from: string, subject: string) {
+    const id = this.inbox(from, subject, 'Please find the assignment attached.');
+    const msg = this.messages.get(id)!;
+    // Gmail hands out a new attachment id on every read of the message
+    const att = (key: string) => {
+      const aid = `${key}-${++this.n}`;
+      this.files.set(aid, this.files.get(key)!);
+      return aid;
+    };
+    this.files.set('pdf', pdf(['Assignment 3: due Friday']));
+    this.files.set('cv', docx(['Curriculum vitae']));
+    this.files.set('logo', Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]));
+    const parts = () => [
+      { partId: '0', mimeType: 'text/plain', body: { data: b64u('Please find it attached.') } },
+      {
+        partId: '1',
+        mimeType: 'application/octet-stream',
+        filename: 'Assignment 3',
+        headers: [{ name: 'Content-Disposition', value: 'attachment' }],
+        body: { attachmentId: att('pdf'), size: this.files.get('pdf')!.length },
+      },
+      {
+        partId: '2',
+        mimeType: 'message/rfc822',
+        body: { size: 0 },
+        parts: [
+          {
+            partId: '2.1',
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            filename: 'Ali CV.docx',
+            body: { attachmentId: att('cv'), size: this.files.get('cv')!.length },
+          },
+        ],
+      },
+      {
+        partId: '3',
+        mimeType: 'image/png',
+        filename: 'logo.png',
+        headers: [{ name: 'Content-ID', value: '<logo>' }],
+        body: { attachmentId: att('logo'), size: 6 },
+      },
+    ];
+    const headers = msg.payload!.headers;
+    this.dynamic.set(id, () => ({
+      ...msg,
+      payload: { headers, mimeType: 'multipart/mixed', parts: parts() },
+    }));
+    return id;
+  }
+
   fetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const path = url.pathname.replace('/gmail/v1/users/me', '');
     const json = (v: unknown, status = 200) => Response.json(v, { status });
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     let m: RegExpMatchArray | null;
+    if (this.tokenExpired) return json({ error: { message: 'Invalid Credentials' } }, 401);
+    if ((m = path.match(/^\/messages\/([^/]+)\/attachments\/(.+)$/))) {
+      const data = this.files.get(decodeURIComponent(m[2]!));
+      if (!data) return json({ error: { message: 'Not Found' } }, 404);
+      this.downloads++;
+      return json({ size: data.length, data: data.toString('base64url') });
+    }
     if (path === '/messages')
       return json({ messages: [...this.messages.keys()].map((id) => ({ id })) });
     if ((m = path.match(/^\/messages\/(.+)$/))) {
-      const msg = this.messages.get(m[1]!);
+      const msg = this.dynamic.get(m[1]!)?.() ?? this.messages.get(m[1]!);
       return msg ? json(msg) : json({ error: { message: 'Not Found' } }, 404);
     }
     if ((m = path.match(/^\/threads\/(.+)$/)))
@@ -134,6 +203,7 @@ dbDescribe('Gmail tools over MCP (fake Gmail)', () => {
       gmail: () => new GmailApi(async () => 'token', { fetch: (...a) => gmail.fetch(...a) }),
       timezone: 'Asia/Karachi',
       notifications: new NotificationService(prisma),
+      artifacts: new ArtifactStore(prisma, { maxBytes: 64 * 1024 }),
     };
     srv = createMcpHttpServer({
       authToken: TOKEN,
@@ -141,6 +211,7 @@ dbDescribe('Gmail tools over MCP (fake Gmail)', () => {
       allowedHosts: ['127.0.0.1'],
       defaultTimezone: 'Asia/Karachi',
       log: createLogger({ service: 't', level: 'silent' }),
+      assistant: { prisma, timezone: 'Asia/Karachi', artifacts: deps.artifacts },
       google: {
         tools: deps,
         oauth: {
@@ -356,5 +427,71 @@ dbDescribe('Gmail tools over MCP (fake Gmail)', () => {
     expect(
       (await call('gmail_create_draft', { to: ['x@y.com'], subject: 's', body: 'b' })).isError,
     ).toBe(true);
+  });
+
+  it('lists attachments without bodies, at any MIME depth, with embedded images marked', async () => {
+    const id = gmail.withFiles('Dr. Khan <khan@nust.edu.pk>', 'Assignment 3');
+    const plain = gmail.inbox('x@y.z', 'No files', 'hello');
+    const r = (await call('gmail_list_attachments', { messageIds: [id, plain, 'gone'] }))
+      .data as any;
+    expect(r.notFound).toEqual(['gone']);
+    const files = r.messages.find((m: any) => m.messageId === id).attachments;
+    expect(files.map((f: any) => [f.part, f.filename, f.inline])).toEqual([
+      ['1', 'Assignment 3', false],
+      ['2.1', 'Ali CV.docx', false],
+      ['3', 'logo.png', true],
+    ]);
+    expect(JSON.stringify(r)).not.toContain('Please find'); // no body text
+    expect(r.messages.find((m: any) => m.messageId === plain).attachments).toEqual([]);
+    expect(gmail.downloads).toBe(0);
+  });
+
+  it('downloads every attached file into storage once, fixes names and types, and sends them on WhatsApp', async () => {
+    const id = gmail.withFiles('Dr. Khan <khan@nust.edu.pk>', 'Assignment 3');
+    const r = (await call('gmail_get_attachments', { messageId: id })).data as any;
+    expect(r.skipped).toEqual([]);
+    expect(r.files.map((f: any) => [f.part, f.filename, f.mimeType, f.readable])).toEqual([
+      ['1', 'Assignment 3.pdf', 'application/pdf', true],
+      [
+        '2.1',
+        'Ali CV.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        true,
+      ],
+    ]); // the embedded logo is not "an attachment from that email"
+    expect(gmail.downloads).toBe(2);
+    expect(JSON.stringify(r)).not.toMatch(/JVBER|base64/); // no file content in the result
+    // asked again (a follow-up): nothing is downloaded again, the same artifacts come back
+    const again = (await call('gmail_get_attachments', { messageId: id, parts: ['1'] }))
+      .data as any;
+    expect(again.files[0].id).toBe(r.files[0].id);
+    expect(gmail.downloads).toBe(2);
+    const stored = await prisma.attachment.findUniqueOrThrow({ where: { id: r.files[0].id } });
+    expect(stored).toMatchObject({ source: 'gmail', sourceRef: `${id}/1` });
+    expect(stored.text).toMatch(/Assignment 3: due Friday/);
+
+    const sent = (await call('artifact_send', { ids: r.files.map((f: any) => f.id) })).data as any;
+    expect(sent.files.map((f: any) => f.status)).toEqual(['queued', 'queued']);
+    const out = await prisma.channelOutbound.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(out.map((o) => [o.attachmentId, o.recipient])).toEqual([
+      [r.files[0].id, null],
+      [r.files[1].id, null],
+    ]);
+  });
+
+  it('explains unknown parts, oversized files and an expired Google sign-in instead of failing silently', async () => {
+    const id = gmail.withFiles('Dr. Khan <khan@nust.edu.pk>', 'Assignment 3');
+    const bad = await call('gmail_get_attachments', { messageId: id, parts: ['9'] });
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.data)).toMatch(/no attachment part 9.*1 \(Assignment 3\)/);
+    const big = gmail.withFiles('Dr. Khan <khan@nust.edu.pk>', 'Huge');
+    gmail.files.set('pdf', Buffer.alloc(100 * 1024, 1)); // over the 64 KB limit of this suite
+    const r = (await call('gmail_get_attachments', { messageId: big, parts: ['1'] })).data as any;
+    expect(r.files).toEqual([]);
+    expect(r.skipped[0].reason).toMatch(/over the 0 MB limit/);
+    gmail.tokenExpired = true;
+    const expired = await call('gmail_get_attachments', { messageId: id });
+    expect(expired.isError).toBe(true);
+    expect(JSON.stringify(expired.data)).toMatch(/Google refused access/);
   });
 });

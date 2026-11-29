@@ -8,7 +8,7 @@ import {
 import type { Logger } from '@alfred/observability';
 import { splitMessage, toChatText } from './chunk.js';
 import type { GroqMedia } from './media/groq.js';
-import type { WhatsAppTransport } from './types.js';
+import type { Receipt, WhatsAppTransport } from './types.js';
 
 /** Ids of messages Alfred itself sent, so an echo of them is never mistaken for the owner writing. */
 export class SentIds {
@@ -206,9 +206,71 @@ export class Outbox {
         { id: row.id, attempts, giveUp, err: updated.lastError },
         'whatsapp send failed',
       );
-      if (giveUp) this.d.onGiveUp?.(updated);
+      if (giveUp) {
+        this.d.onGiveUp?.(updated);
+        if (updated.attachmentId && !updated.recipient)
+          await this.fileFailed(updated.id, updated.attachmentId, updated.lastError ?? 'error');
+      }
       return 'failed';
     }
+  }
+
+  /**
+   * A receipt for a message WhatsApp had accepted: delivered/read are recorded apart from SENT (acceptance), and
+   * never downgraded. Provider ids differ in form (`true_<chat>_<id>` vs `<id>`), so both are matched.
+   */
+  async recordReceipt(providerMessageId: string, receipt: Receipt): Promise<void> {
+    const short = providerMessageId.split('_').pop()!;
+    const ours = {
+      status: 'SENT' as const,
+      OR: [
+        { providerMessageId },
+        { providerMessageId: short },
+        { providerMessageId: { endsWith: `_${short}` } },
+      ],
+    };
+    const p = this.d.prisma.channelOutbound;
+    if (receipt === 'failed') {
+      const rows = await p.findMany({
+        where: { ...ours, delivery: null },
+        select: { id: true, attachmentId: true, recipient: true },
+      });
+      if (!rows.length) return;
+      await p.updateMany({
+        where: { id: { in: rows.map((r) => r.id) } },
+        data: { delivery: 'failed' },
+      });
+      for (const r of rows)
+        if (r.attachmentId && !r.recipient)
+          await this.fileFailed(
+            r.id,
+            r.attachmentId,
+            'WhatsApp reported that it was not delivered',
+          );
+      return;
+    }
+    await p.updateMany({
+      where: { ...ours, deliveredAt: null },
+      data: { deliveredAt: this.now() },
+    });
+    const below = receipt === 'read' ? ['failed', 'delivered'] : ['failed'];
+    await p.updateMany({
+      where: { AND: [ours, { OR: [{ delivery: null }, { delivery: { in: below } }] }] },
+      data: { delivery: receipt },
+    });
+  }
+
+  /** The owner asked for a file and it did not arrive: say so in the chat (once per send), never stay silent. */
+  private async fileFailed(rowId: string, attachmentId: string, why: string) {
+    const a = await this.d.prisma.attachment.findUnique({
+      where: { id: attachmentId },
+      select: { filename: true },
+    });
+    await this.enqueueText(
+      `filefail:${rowId}`,
+      `I couldn't send ${a?.filename ?? 'a file'} on WhatsApp (${clip(why, 150)}).`,
+      { kind: 'notification', refType: 'outbound', refId: rowId },
+    );
   }
 
   private async deliver(row: ChannelOutbound, ownerChat: string): Promise<{ id?: string }> {

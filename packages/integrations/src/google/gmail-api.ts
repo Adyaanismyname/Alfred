@@ -62,9 +62,29 @@ export class GmailApi {
   getMessage(id: string, format: 'metadata' | 'full'): Promise<RawMessage> {
     const p = new URLSearchParams({ format });
     if (format === 'metadata')
-      for (const h of ['From', 'To', 'Cc', 'Subject', 'Date', 'Reply-To', 'List-Unsubscribe'])
+      for (const h of [
+        'From',
+        'To',
+        'Cc',
+        'Subject',
+        'Date',
+        'Reply-To',
+        'List-Unsubscribe',
+        'Content-Type',
+      ])
         p.append('metadataHeaders', h);
     return this.call('GET', `/messages/${encodeURIComponent(id)}?${p}`);
+  }
+
+  /** One attachment's bytes (base64url in `data`). Read-only: covered by gmail.readonly. */
+  getAttachment(
+    messageId: string,
+    attachmentId: string,
+  ): Promise<{ size?: number; data?: string }> {
+    return this.call(
+      'GET',
+      `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    );
   }
 
   getThread(id: string): Promise<{ id: string; messages?: RawMessage[] }> {

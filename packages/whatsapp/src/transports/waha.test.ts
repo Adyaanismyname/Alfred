@@ -39,6 +39,46 @@ const working = {
 };
 
 describe('WAHA transport', () => {
+  it('sends a document as base64 with its name and type, and passes delivery receipts on', async () => {
+    const s = setup({ ...working, '/api/sendFile': () => json({ id: 'true_9@c.us_ABC' }) });
+    const receipts: string[] = [];
+    await s.t.start({
+      onMessage: async () => undefined,
+      onLink: () => undefined,
+      onReceipt: async (id, r) => void receipts.push(`${id}:${r}`),
+    });
+    const bytes = new Uint8Array([37, 80, 68, 70, 45, 1, 2, 3]);
+    const r = await s.t.sendFile(
+      '9@c.us',
+      { data: bytes, mimetype: 'application/pdf', filename: 'Lecture 12.pdf' },
+      { caption: 'Spark Streaming' },
+    );
+    expect(r.id).toBe('true_9@c.us_ABC');
+    const call = s.calls.find((c) => c.url === '/api/sendFile')!;
+    expect(JSON.parse(String(call.init!.body))).toEqual({
+      session: 'default',
+      chatId: '9@c.us',
+      caption: 'Spark Streaming',
+      file: {
+        mimetype: 'application/pdf',
+        filename: 'Lecture 12.pdf',
+        data: Buffer.from(bytes).toString('base64'),
+      },
+    });
+    const ack = (id: string, ack: number, fromMe = true) =>
+      s.hook({ event: 'message.ack', session: 'default', payload: { id, ack, fromMe } });
+    expect(await ack('true_9@c.us_ABC', 1)).toBe(200); // server: acceptance is already recorded as SENT
+    await ack('true_9@c.us_ABC', 2);
+    await ack('true_9@c.us_ABC', 3);
+    await ack('true_9@c.us_DEF', -1);
+    await ack('false_9@c.us_XYZ', 3, false); // a receipt for the owner's own message: not ours
+    expect(receipts).toEqual([
+      'true_9@c.us_ABC:delivered',
+      'true_9@c.us_ABC:read',
+      'true_9@c.us_DEF:failed',
+    ]);
+  });
+
   it('requires a real webhook secret', () => {
     expect(() => new WahaTransport({ baseUrl: 'http://x', apiKey: 'k', hmacKey: 'short' })).toThrow(
       /HMAC/,

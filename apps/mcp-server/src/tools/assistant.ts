@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { ArtifactError, type ArtifactStore } from '@alfred/integrations';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { PrismaClient } from '@alfred/database';
@@ -12,6 +13,7 @@ import {
 import { formatLocal } from '@alfred/toolkit';
 import { listRecentActions } from '@alfred/database';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
+import { DELIVERY_NOTE, fileStatus, sendFilesToOwner } from './delivery.js';
 
 export interface AssistantToolDeps {
   prisma: PrismaClient;
@@ -20,6 +22,7 @@ export interface AssistantToolDeps {
   thirdParty?: { dailyLimit: number };
   /** Resolves on the next change to a WhatsApp outbound row (NOTIFY `alfred_outbound`) or after `ms`. */
   outboundChanged?: (ms: number) => Promise<void>;
+  artifacts: ArtifactStore;
 }
 
 const MAX_ARTIFACT_BYTES = 512 * 1024;
@@ -37,12 +40,6 @@ const when = (d: Date | null, tz: string) => ({
   utc: d ? d.toISOString() : null,
   local: d ? formatLocal(d, tz) : null,
 });
-
-const safeName = (n: string) =>
-  n
-    .replace(/[^\w.\- ]+/g, '_')
-    .replace(/^\.+/, '')
-    .slice(0, 100);
 
 export function registerAssistantTools(
   server: McpServer,
@@ -327,9 +324,12 @@ export function registerAssistantTools(
   // ---- files: received attachments and generated reports
   defineTool(server, deps, {
     name: 'attachment_list',
-    title: 'List stored attachments',
+    title: 'List stored files (artifacts)',
     input: z.object({
+      id: z.string().uuid().optional().describe('one file: its metadata'),
       direction: z.enum(['IN', 'OUT']).optional(),
+      source: z.enum(['whatsapp', 'lms', 'gmail', 'generated']).optional(),
+      filename: z.string().max(100).optional().describe('words in the file name'),
       limit: z.number().int().min(1).max(50).default(20),
     }),
     output: z.object({
@@ -337,41 +337,69 @@ export function registerAssistantTools(
         z.object({
           id: z.string(),
           direction: z.string(),
+          source: z.string(),
           filename: z.string(),
           mimeType: z.string(),
           sizeBytes: z.number(),
           hasText: z.boolean(),
           createdAt: z.string(),
           createdAtLocal: z.string(),
+          lastSend: z
+            .enum(['queued', 'sent', 'delivered', 'read', 'failed'])
+            .nullable()
+            .describe('outcome of the latest WhatsApp send of this file; null = never sent'),
         }),
       ),
     }),
-    handler: async ({ direction, limit }) => {
+    handler: async ({ id, direction, source, filename, limit }) => {
+      const words = (filename ?? '').split(/\s+/).filter(Boolean).slice(0, 5);
       const rows = await a.prisma.attachment.findMany({
-        where: { direction },
+        where: {
+          id,
+          direction,
+          source,
+          AND: words.map((w) => ({ filename: { contains: w, mode: 'insensitive' as const } })),
+        },
         orderBy: { createdAt: 'desc' },
         take: limit,
         select: {
           id: true,
           direction: true,
+          source: true,
           filename: true,
           mimeType: true,
           sizeBytes: true,
-          text: true,
           createdAt: true,
         },
       });
+      const ids = rows.map((r) => r.id);
+      const [sends, withText] = await Promise.all([
+        a.prisma.channelOutbound.findMany({
+          where: { attachmentId: { in: ids }, recipient: null },
+          orderBy: { createdAt: 'desc' },
+          select: { attachmentId: true, status: true, delivery: true },
+        }),
+        a.prisma.attachment.findMany({
+          where: { id: { in: ids }, text: { not: null } },
+          select: { id: true },
+        }),
+      ]);
       return {
-        items: rows.map((r) => ({
-          id: r.id,
-          direction: r.direction,
-          filename: r.filename,
-          mimeType: r.mimeType,
-          sizeBytes: r.sizeBytes,
-          hasText: Boolean(r.text),
-          createdAt: r.createdAt.toISOString(),
-          createdAtLocal: formatLocal(r.createdAt, tz),
-        })),
+        items: rows.map((r) => {
+          const s = sends.find((x) => x.attachmentId === r.id);
+          return {
+            id: r.id,
+            direction: r.direction,
+            source: r.source,
+            filename: r.filename,
+            mimeType: r.mimeType,
+            sizeBytes: r.sizeBytes,
+            hasText: withText.some((x) => x.id === r.id),
+            createdAt: r.createdAt.toISOString(),
+            createdAtLocal: formatLocal(r.createdAt, tz),
+            lastSend: s ? fileStatus(s) : null,
+          };
+        }),
       };
     },
   });
@@ -429,8 +457,7 @@ export function registerAssistantTools(
       sizeBytes: z.number(),
     }),
     handler: async ({ filename, content }) => {
-      const name = safeName(filename);
-      const ext = name.split('.').pop()?.toLowerCase() ?? '';
+      const ext = filename.split('.').pop()?.toLowerCase() ?? '';
       const mimeType = ARTIFACT_TYPES[ext];
       if (!mimeType)
         throw new ToolInputError(
@@ -438,20 +465,21 @@ export function registerAssistantTools(
         );
       const data = new TextEncoder().encode(content);
       if (data.byteLength > MAX_ARTIFACT_BYTES) throw new ToolInputError('file too large');
-      const row = await a.prisma.attachment.create({
-        data: {
+      try {
+        const r = await a.artifacts.put({
           direction: 'OUT',
-          filename: name,
+          source: 'generated',
+          filename,
           mimeType,
-          sizeBytes: data.byteLength,
-          sha256: createHash('sha256').update(data).digest('hex'),
           data,
           text: content,
           textSource: 'generated',
-        },
-        select: { id: true, filename: true, mimeType: true, sizeBytes: true },
-      });
-      return row;
+        });
+        return { id: r.id, filename: r.filename, mimeType: r.mimeType, sizeBytes: r.sizeBytes };
+      } catch (e) {
+        if (e instanceof ArtifactError) throw new ToolInputError(e.message);
+        throw e;
+      }
     },
   });
 
@@ -548,30 +576,49 @@ export function registerAssistantTools(
 
   defineTool(server, deps, {
     name: 'artifact_send',
-    title: 'Send a stored file to the owner on WhatsApp',
-    input: z.object({ id: z.string().uuid(), caption: z.string().max(500).optional() }),
-    output: z.object({ queued: z.boolean(), note: z.string() }),
-    handler: async ({ id, caption }, ctx) => {
-      const att = await a.prisma.attachment.findUnique({ where: { id }, select: { id: true } });
-      if (!att) throw new ToolInputError('no attachment with that id');
-      // Only ever to the owner's own chat; delivery is asynchronous and idempotent per run.
-      await a.prisma.channelOutbound.createMany({
-        data: [
-          {
-            dedupeKey: `artifact:${id}:${ctx.correlationId ?? randomUUID()}`,
-            kind: 'report',
-            refType: 'attachment',
-            refId: id,
-            attachmentId: id,
-            text: caption,
-          },
-        ],
-        skipDuplicates: true,
+    title: 'Send stored files to the owner on WhatsApp',
+    input: z.object({
+      ids: z.array(z.string().uuid()).min(1).max(10),
+      caption: z.string().max(500).optional().describe('shown under the first file'),
+    }),
+    output: z.object({
+      files: z.array(
+        z.object({
+          id: z.string(),
+          filename: z.string(),
+          status: z.enum(['sent', 'delivered', 'read', 'queued', 'failed']),
+          error: z.string().nullable(),
+        }),
+      ),
+      ok: z.boolean().describe('false if any file failed'),
+      note: z.string(),
+    }),
+    handler: async ({ ids, caption }, ctx) => {
+      const unique = [...new Set(ids)];
+      const rows = await a.prisma.attachment.findMany({
+        where: { id: { in: unique } },
+        select: { id: true, filename: true },
       });
-      return {
-        queued: true,
-        note: "Queued for delivery to the owner's WhatsApp. Delivery is asynchronous; do not tell the owner it has arrived.",
-      };
+      const missing = unique.filter((id) => !rows.some((r) => r.id === id));
+      if (missing.length)
+        throw new ToolInputError(
+          `no stored file with id ${missing.join(', ')}; nothing was sent (find it with attachment_list)`,
+        );
+      const result = await sendFilesToOwner(
+        a.prisma,
+        unique.map((id, i) => ({
+          attachmentId: id,
+          key: `artifact:${id}`,
+          caption: i === 0 ? caption : undefined,
+        })),
+        { correlationId: ctx.correlationId, outboundChanged: a.outboundChanged },
+      );
+      const files = unique.map((id) => ({
+        id,
+        filename: rows.find((r) => r.id === id)!.filename,
+        ...result.get(`artifact:${id}`)!,
+      }));
+      return { files, ok: files.every((f) => f.status !== 'failed'), note: DELIVERY_NOTE };
     },
   });
 }
