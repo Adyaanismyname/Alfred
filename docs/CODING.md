@@ -131,6 +131,8 @@ Streaming-input mode (`interrupt()`, messages injected mid-turn) was not used; s
   - Optionally a **read-only** GitHub token for cloning private repositories and letting Claude read CI logs with
     `gh`.
   - Nothing else: no Gmail or LMS credentials, no Groq key, no approval secret, no MCP token.
+  - git gets the read token through its environment, never as an argument: an error message repeats the arguments,
+    and it reaches your chat.
   - Claude's environment is built from scratch (`claudeEnv` in `apps/coding-runner/src/main.ts`). The runner token is
     removed from it and from the process environment.
 - **Cannot push, merge or deploy.**
