@@ -45,7 +45,7 @@ const NEGATION =
 
 /** Past-tense claims that an action HAS happened. */
 const ACTION_CLAIM =
-  /\b(i(?:'ve| have)? (sent|created|scheduled|booked|deleted|cancel+ed|archived|submitted|updated|moved|added|started|opened|emailed|replied)|has been (sent|created|scheduled|deleted|cancel+ed|archived|submitted|updated|moved|started|opened)|(was|were) (sent|created|scheduled|deleted|cancel+ed|archived|submitted|moved))\b/i;
+  /\b(i(?:'ve| have)? (sent|drafted|created|scheduled|booked|deleted|cancel+ed|archived|submitted|updated|moved|added|started|opened|emailed|replied)|has been (sent|drafted|created|scheduled|deleted|cancel+ed|archived|submitted|updated|moved|started|opened)|(was|were) (sent|drafted|created|scheduled|deleted|cancel+ed|archived|submitted|moved))\b/i;
 const CAVEAT =
   /\b(not independently verified|could not (be )?verif|couldn'?t verif|unverified|tool reported|reported success|not confirmed)\b/i;
 
@@ -134,7 +134,8 @@ function domainViolations(text: string, ledger: EvidenceLedger): Violation[] {
 function actionViolations(text: string, ledger: EvidenceLedger): Violation[] {
   const out: Violation[] = [];
   for (const s of sentences(text)) {
-    if (!ACTION_CLAIM.test(s) || NEGATION.test(s)) continue;
+    // models often type a curly apostrophe ("I’ve")
+    if (!ACTION_CLAIM.test(s.replaceAll('\u2019', "'")) || NEGATION.test(s)) continue;
     const done = ledger.all.filter((e) => e.ok && e.write);
     if (done.length === 0)
       out.push({

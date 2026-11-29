@@ -17,6 +17,13 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                         |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                          |
 
+## Made-up replies (2026-11-29)
+
+🟡 **Tested with a scripted model; not yet observed live.** Seen live with `gemma-4-26b`: "I've drafted that" with no
+tool call, then a copied "couldn't send it" from an old failure note. A draft claim now needs a successful write
+(curly apostrophes included), and nothing stored for an unfinished run is shown to the model. A made-up _failure_ with
+no attempt is still not detected.
+
 ## Conversation tool cache and references (2026-11-29)
 
 🟡 **Built; tested with a scripted model, real Postgres and the real MCP tools. Not measured with a real model.**

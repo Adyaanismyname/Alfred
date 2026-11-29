@@ -317,13 +317,6 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
             where: { id: runId },
             data: { ...base, limitHit: outcome.limit, finishedAt: new Date() },
           });
-          if (run.conversationId)
-            await d.conversations.append(
-              run.conversationId,
-              'ASSISTANT',
-              `I stopped before finishing because I reached a safety limit (${outcome.limit}).`,
-              runId,
-            );
           return { status: 'failed', error: `limit:${outcome.limit}`, retryable: false };
         }
         case 'failed': {

@@ -507,8 +507,16 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
     const a = await start('check my commit');
     const b = await start('send a mail');
     await w.runner.process(a.taskId);
+    // a harness message stored by an earlier version: the model copied it instead of trying again
+    await conversations.append(
+      a.conversationId,
+      'ASSISTANT',
+      'I stopped before finishing because I reached a safety limit (maxDurationMs).',
+      a.runId,
+    );
     await w.runner.process(b.taskId);
     const seen = w.llm.requests[1]!.messages.slice(1);
+    expect(JSON.stringify(seen)).not.toContain('maxDurationMs');
     expect(seen.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
     expect(seen[1]!.content).toMatch(/Not completed/);
     expect(seen[2]!.content).toBe('send a mail');
@@ -746,11 +754,8 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
     expect((await prisma.agentRun.findUniqueOrThrow({ where: { id: s.runId } })).limitHit).toBe(
       'maxCostUsd',
     );
-    const last = await prisma.message.findFirstOrThrow({
-      where: { conversationId: s.conversationId },
-      orderBy: { seq: 'desc' },
-    });
-    expect(last.content).toMatch(/safety limit/);
+    // the owner is told by the channel; nothing is written into the history for the model to copy
+    expect(await prisma.message.count({ where: { runId: s.runId, role: 'ASSISTANT' } })).toBe(0);
   });
 
   it('cancelling a running agent aborts its in-flight tool call and ends CANCELLED', async () => {
