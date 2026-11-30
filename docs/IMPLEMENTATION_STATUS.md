@@ -221,6 +221,9 @@ GitHub token or a real model.**
   `20261130110000_cli_registry`): built from `gh help reference`, help cached per version, ranked full-text search.
 - `apps/cli-runner`: isolated container, the only holder of `GH_TOKEN`; gh 2.104.0 pinned with checksums; policy
   checked twice. Compose profile `cli`.
+- 2026-11-30: output over 3,000 characters is cut to 2,500 inline (was 8,000 and 4,500), and `cli_read_output` pages
+  2,000 by default. The `cli_execute` hint finds shared repositories too and trims commit lists. Its commands were run
+  with real gh; whether the model follows the hint is untested.
 - Tests: parsers on real fixtures, validation and bypass attempts, a sandbox (env, timeout, output cap, redaction),
   the runner (fake and real gh), 10 DB/MCP/agent tests (multi-step CI investigation, untrusted output, approvals,
   context independent of registry size). Benchmark: `tests/bench/cli-discovery.bench.ts`. Live scenarios G01–G02,

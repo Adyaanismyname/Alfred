@@ -26,7 +26,7 @@ when it needs them:
 | `cli_search`        | Ranked Postgres full-text search over stored command docs, 8 hits by default, `offset` to page             |
 | `cli_help`          | One command's usage, flags, examples and `--json` fields. Read from `--help` once per version, then cached |
 | `cli_execute`       | Runs a read-only command from an argument array. The model may call it directly when it knows the syntax   |
-| `cli_read_output`   | Long output is stored. The model gets its start and end plus an `outputId` to page or search (`find`)      |
+| `cli_read_output`   | Output over 3,000 characters is stored. The model gets its start and end plus an `outputId` to page it     |
 | `cli_execute_write` | State-changing commands. Only with `CLI_ALLOW_WRITES=true`, and only after you approve the exact arguments |
 
 There is no keyword routing. The model decides what to search for, which command to run with which arguments,
@@ -87,6 +87,9 @@ whether to read the help first, and when it is done. The harness enforces policy
    - Set these repository permissions to **Read-only**: Contents, Issues, Pull requests, Actions, Commit statuses.
      Metadata is included automatically. Add more only if you need them.
    - Set an expiry.
+   - A fine-grained token covers one owner (you, or one organization). It cannot reach a private repository on another
+     person's account that you collaborate on. Only a classic token with the `repo` scope can, and that scope can also
+     **write** to every repository you can access, so GitHub no longer enforces read-only.
 2. **Environment** (Dokploy → your Alfred compose → Environment):
 
    ```
