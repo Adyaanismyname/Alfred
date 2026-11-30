@@ -7,6 +7,7 @@ import {
   InMemoryUsageStore,
   LlmError,
   NeuronBudgetProvider,
+  neuronsLast24h,
   RateLimitGate,
   RetryingProvider,
   uniqueIds,
@@ -79,6 +80,16 @@ describe('provider failover', () => {
     expect(res).toMatchObject({ provider: 'groq' });
     expect(res.switches).toBeUndefined();
     expect(b.p.calls).toBe(0);
+  });
+
+  it('waits for an earlier provider after a later one refuses, instead of giving up', async () => {
+    const w = world();
+    const a = w.route('groq', () => 'ok');
+    const b = w.route('cloudflare', () => 'limited');
+    await a.g.cooldown(15_000); // longer than switching is worth, shorter than the longest wait
+    const res = await w.router([a, b]).chat(req);
+    expect(res).toMatchObject({ provider: 'groq', waitedMs: 15_000 });
+    expect([a.p.calls, b.p.calls]).toEqual([1, 1]);
   });
 
   it('a 429 goes straight to the next provider; the first is left alone until its retry-after', async () => {
@@ -474,22 +485,8 @@ describe('daily neuron allowance', () => {
     expect(await used(store)).toBe(2 * held);
     await fails(new LlmError('spent', 'rate_limit', { code: '3036' }))
       .chat(req)
-      .catch(() => undefined);
-    expect(await used(store)).toBe(500);
-  });
-
-  it.each([3036, 4006])('stops for the day when Cloudflare answers %i', async (code) => {
-    const store = new InMemoryUsageStore();
-    const spent = cloudflareProvider({
-      accountId: 'a',
-      apiToken: 't',
-      model: 'm',
-      fetch: async () => Response.json({ errors: [{ code, message: 'used up' }] }, { status: 429 }),
-    });
-    const p = new NeuronBudgetProvider(spent, store, opts);
-    await expect(p.chat(req)).rejects.toMatchObject({ kind: 'rate_limit' });
-    expect(await used(store)).toBe(500);
-    expect(await p.hasRoom(req, 'interactive')).toBe(false);
+      .catch(() => undefined); // the allowance refusal is refunded too: only real spend is counted
+    expect(await used(store)).toBe(2 * held);
   });
 
   it('lets a model with a share spend only while the day total is within it', async () => {
@@ -515,6 +512,113 @@ describe('daily neuron allowance', () => {
     );
     await expect(p.chat(req)).rejects.toThrow('redis down');
     expect(calls).toBe(0);
+  });
+});
+
+describe('an allowance the provider refuses', () => {
+  const MIN = 60_000;
+  const START = Date.UTC(2026, 10, 29, 23, 50);
+  const spentDay = '2026-11-29';
+
+  /** One account, two models, a Cloudflare that answers whatever `says` holds. */
+  function account(says: { status: number; code?: number }) {
+    let t = START;
+    const sent = { calls: 0 };
+    const store = new InMemoryUsageStore();
+    const allocation = new InMemoryRateStore();
+    const model = (m: string) =>
+      new NeuronBudgetProvider(
+        cloudflareProvider({
+          accountId: 'a',
+          apiToken: 't',
+          model: m,
+          fetch: async () => {
+            sent.calls++;
+            return says.status === 200
+              ? Response.json({
+                  choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+                  usage: { prompt_tokens: 1000, completion_tokens: 100 },
+                })
+              : Response.json(
+                  { errors: [{ code: says.code, message: 'no' }] },
+                  { status: says.status },
+                );
+          },
+        }),
+        store,
+        {
+          route: 'cloudflare',
+          limit: 9000,
+          neuronsPerMInput: 100_000,
+          neuronsPerMOutput: 1_000_000,
+          allocation,
+          now: () => t,
+        },
+      );
+    const advance = (ms: number) => void (t += ms);
+    return { large: model('large'), small: model('small'), store, sent, advance, now: () => t };
+  }
+  const refusal = (p: LlmProvider) => p.chat(req).catch((e: unknown) => e as LlmError);
+
+  it.each([3036, 4006])(
+    'code %i: one request per growing interval, past midnight, until one succeeds',
+    async (code) => {
+      const says = { status: 429, code } as { status: number; code?: number };
+      const a = account(says);
+      expect(await refusal(a.large)).toMatchObject({
+        kind: 'rate_limit',
+        opts: { code: '3036', retryAfterMs: 15 * MIN },
+      });
+      expect(await a.store.read('cloudflare', spentDay)).toMatchObject({
+        neurons: 0,
+        allocationRefusals: 1,
+      });
+
+      a.advance(11 * MIN); // 00:01 UTC: a new day is not taken to mean a new allowance
+      expect(await a.small.hasRoom(req, 'interactive')).toBe(false);
+      expect(await refusal(a.small)).toMatchObject({
+        opts: { code: 'quota', retryAfterMs: 4 * MIN },
+      });
+      expect(a.sent.calls).toBe(1);
+
+      a.advance(4 * MIN);
+      // two workers at once: exactly one request goes out, and its refusal doubles the interval
+      const both = await Promise.all([refusal(a.large), refusal(a.small)]);
+      expect(a.sent.calls).toBe(2);
+      expect(both[0]).toMatchObject({ opts: { code: '3036', retryAfterMs: 30 * MIN } });
+      for (const wait of [30, 60]) {
+        a.advance(wait * MIN);
+        expect(await refusal(a.large)).toMatchObject({ opts: { retryAfterMs: 60 * MIN } });
+      }
+
+      says.status = 200;
+      a.advance(60 * MIN);
+      await expect(a.large.chat(req)).resolves.toMatchObject({ neurons: 200 });
+      expect(await a.small.hasRoom(req, 'interactive')).toBe(true);
+      await expect(a.small.chat(req)).resolves.toMatchObject({ neurons: 200 });
+      expect(a.sent.calls).toBe(6);
+    },
+  );
+
+  it.each([
+    [3040, 'capacityRefusals'],
+    [undefined, 'rateLimited'],
+  ])('a 429 with code %s is counted as %s and blocks nothing', async (code, counter) => {
+    const a = account({ status: 429, ...(code ? { code } : {}) });
+    await refusal(a.large);
+    expect(await a.small.hasRoom(req, 'interactive')).toBe(true);
+    expect(await a.store.read('cloudflare', spentDay)).toMatchObject({ neurons: 0, [counter]: 1 });
+  });
+
+  it('counts the last 24 hours across midnight, beside the UTC day', async () => {
+    const a = account({ status: 200 });
+    await a.large.chat(req);
+    a.advance(20 * MIN); // the next UTC day
+    await a.large.chat(req);
+    expect((await a.store.read('cloudflare', '2026-11-30')).neurons).toBe(200);
+    expect(await neuronsLast24h(a.store, 'cloudflare', a.now())).toBe(400);
+    a.advance(25 * 60 * MIN);
+    expect(await neuronsLast24h(a.store, 'cloudflare', a.now())).toBe(0);
   });
 });
 

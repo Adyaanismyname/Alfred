@@ -31,12 +31,14 @@ redisDescribe('LLM rate budget shared between workers (Redis)', () => {
       expect(got.filter(Boolean)).toHaveLength(10);
       const done = await a.begin(route);
       await b.add(route, day, { ok: 1, neurons: -50 });
+      await b.add(route, new Date().toISOString().slice(0, 13), { neurons: 40 }); // this hour
       await new RateLimitGate(rate).cooldown(3_600_000);
       await rate.update((s) => void (s.failures = 1));
       expect(await b.snapshot()).toMatchObject([
         {
           route,
           inFlight: 1,
+          neuronsLast24h: 40,
           today: { neurons: 950, neuronLimit: 1500, ok: 1 },
           rate: { failures: 1, cooldownUntil: expect.any(Number) },
         },

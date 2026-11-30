@@ -1,4 +1,4 @@
-import { requestBytes, type Estimate } from './gate.js';
+import { InMemoryRateStore, requestBytes, type Estimate, type RateStateStore } from './gate.js';
 import {
   LlmError,
   type LlmCallOptions,
@@ -48,9 +48,27 @@ export class InMemoryUsageStore implements UsageStore {
   }
 }
 
-/** The allowance's day: Cloudflare resets at 00:00 UTC. */
+/**
+ * The day of Alfred's own budget. Cloudflare documents the same 00:00 UTC reset but has refused requests long after
+ * it (docs/PROVIDERS.md), so nothing here assumes its allowance is back at midnight.
+ */
 export const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const msToUtcMidnight = (ms: number) => 86_400_000 - (ms % 86_400_000);
+const utcHour = (ms: number) => new Date(ms).toISOString().slice(0, 13);
+
+/** Neurons spent in the last 24 hours, for diagnostics: whole hours, so it can take in up to one hour more. */
+export async function neuronsLast24h(store: UsageStore, route: string, now: number) {
+  const hours = await Promise.all(
+    Array.from({ length: 25 }, (_, i) => store.read(route, utcHour(now - i * 3_600_000))),
+  );
+  return hours.reduce((n, h) => n + (h.neurons ?? 0), 0);
+}
+
+/** After a refusal one real request tries again: after 15 minutes, then 30, then hourly. A refused one costs nothing. */
+const PROBE_FIRST_MS = 15 * 60_000;
+const PROBE_MAX_MS = 60 * 60_000;
+const probeInterval = (refusals: number) =>
+  Math.min(PROBE_FIRST_MS * 2 ** (refusals - 1), PROBE_MAX_MS);
 
 export interface NeuronBudgetOptions {
   /** The usage store's key for the allowance. Every model drawing on the same account uses the same one. */
@@ -63,22 +81,31 @@ export interface NeuronBudgetOptions {
   reserve?: number;
   neuronsPerMInput: number;
   neuronsPerMOutput: number;
+  /** Where a refusal is remembered. Every model of the account shares one (default: this instance only). */
+  allocation?: RateStateStore;
   now?: () => number;
 }
 
 /**
  * Never spend past the daily allowance. The worst case of a call is reserved before it is sent (atomically, so
  * concurrent workers cannot share the same room), then corrected to what the provider reports. Fails CLOSED: if the
- * counter cannot be read, the call is not made.
+ * counter cannot be read, the call is not made. When the provider itself says the allowance is used up, only an
+ * occasional request goes out until one succeeds; its refusal never changes what was counted as spent.
  */
 export class NeuronBudgetProvider implements LlmProvider {
   readonly name: string;
+  private readonly allocation: RateStateStore;
   constructor(
     private readonly inner: LlmProvider,
     private readonly store: UsageStore,
     private readonly o: NeuronBudgetOptions,
   ) {
     this.name = inner.name;
+    this.allocation = o.allocation ?? new InMemoryRateStore();
+  }
+
+  private now() {
+    return (this.o.now ?? Date.now)();
   }
 
   /** What an estimated call would cost, for diagnostics. */
@@ -103,13 +130,16 @@ export class NeuronBudgetProvider implements LlmProvider {
   }
 
   async hasRoom(req: LlmRequest, priority: 'interactive' | 'background'): Promise<boolean> {
-    const day = utcDay((this.o.now ?? Date.now)());
+    const now = this.now();
+    const blocked = (await this.allocation.read()).allocation;
+    if (blocked && now < blocked.probeAt) return false;
+    const day = utcDay(now);
     const used = (await this.store.read(this.o.route, day)).neurons ?? 0;
     return used + this.worstCase(req) <= this.cap(priority);
   }
 
   async chat(req: LlmRequest, opts: LlmCallOptions = {}): Promise<LlmResponse> {
-    const now = (this.o.now ?? Date.now)();
+    const now = this.now();
     const day = utcDay(now);
     const held = this.worstCase(req);
     const ok = await this.store.reserve(
@@ -124,22 +154,67 @@ export class NeuronBudgetProvider implements LlmProvider {
         code: 'quota',
         retryAfterMs: msToUtcMidnight(now),
       });
-    const settle = (delta: number) =>
-      this.store.add(this.o.route, day, { neurons: delta }).catch(() => undefined);
+    const count = (counts: Record<string, number>, when = day) =>
+      this.store.add(this.o.route, when, counts).catch(() => undefined);
+    const settle = (delta: number) => count({ neurons: delta });
+    const probe = await this.claimProbe(now);
+    if (typeof probe === 'number') {
+      await settle(-held);
+      throw new LlmError(
+        `${this.name} allowance refused, not yet time to try again`,
+        'rate_limit',
+        {
+          code: 'quota',
+          retryAfterMs: probe,
+        },
+      );
+    }
     try {
       const res = await this.inner.chat(req, opts);
       const used = this.spent(res.usage) ?? held;
       await settle(used - held);
+      await count({ neurons: used }, utcHour(now));
+      if (probe === 'probe')
+        await this.allocation.update((s) => void delete s.allocation).catch(() => undefined);
       return { ...res, neurons: used };
     } catch (e) {
-      if (e instanceof LlmError && e.opts.code === '3036') {
-        // The provider says today is spent (something else uses the account too): stop until tomorrow.
-        const used = (await this.store.read(this.o.route, day)).neurons ?? 0;
-        await settle(Math.max(0, this.o.limit - used));
-      } else if (e instanceof LlmError && ['rate_limit', 'auth', 'bad_request'].includes(e.kind))
+      const known = e instanceof LlmError ? e : undefined;
+      if (known && ['rate_limit', 'auth', 'bad_request'].includes(known.kind)) {
         await settle(-held); // refused before any inference
-      throw e; // timeout, cancel, broken connection: it may have run, so the reservation stays
+        // The provider's allowance, its capacity and an ordinary rate limit are counted apart. Only the first blocks.
+        if (known.opts.code === '3036') {
+          await count({ allocationRefusals: 1 });
+          const retryAfterMs = await this.refused().catch(() => PROBE_FIRST_MS);
+          throw new LlmError(known.message, 'rate_limit', { ...known.opts, retryAfterMs });
+        }
+        if (known.opts.code === '3040') await count({ capacityRefusals: 1 });
+        else if (known.opts.status === 429) await count({ rateLimited: 1 });
+      } else await count({ neurons: held }, utcHour(now)); // it may have run, so the reservation stays
+      throw e;
     }
+  }
+
+  /** 'open': nothing was refused. 'probe': this call is the one that tries again. A number: how long until one may. */
+  private async claimProbe(now: number): Promise<'open' | 'probe' | number> {
+    if (!(await this.allocation.read()).allocation) return 'open';
+    // atomic, so two workers cannot both probe
+    return this.allocation.update((s) => {
+      const a = s.allocation;
+      if (!a) return 'open';
+      if (now < a.probeAt) return a.probeAt - now;
+      a.probeAt = now + probeInterval(a.refusals);
+      return 'probe';
+    });
+  }
+
+  private refused(): Promise<number> {
+    const now = this.now();
+    return this.allocation.update((s) => {
+      const refusals = (s.allocation?.refusals ?? 0) + 1;
+      const wait = probeInterval(refusals);
+      s.allocation = { since: s.allocation?.since ?? now, refusals, probeAt: now + wait };
+      return wait;
+    });
   }
 
   /** Undefined when the provider reported no usage. */

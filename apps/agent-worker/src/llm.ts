@@ -157,6 +157,7 @@ function cloudflareRoutes(env: LlmEnv, d: LlmDeps): Route[] {
     );
   const accountId = need('CLOUDFLARE_ACCOUNT_ID');
   const apiToken = need('CLOUDFLARE_API_TOKEN');
+  const allocation = d.rateStore('cloudflare'); // a refusal is about the account, so both models share it
   const route = (model: string, perMInput: number, perMOutput: number, share: number): Route => {
     const base = perModel(
       'cloudflare',
@@ -180,6 +181,7 @@ function cloudflareRoutes(env: LlmEnv, d: LlmDeps): Route[] {
       reserve: env.LLM_BACKGROUND_RESERVE,
       neuronsPerMInput: perMInput,
       neuronsPerMOutput: perMOutput,
+      allocation,
       now: d.now,
     });
     return {

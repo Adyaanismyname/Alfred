@@ -17,6 +17,18 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
 
+## A refused Cloudflare allowance (2026-11-30; see [PROVIDERS.md](./PROVIDERS.md))
+
+Production: Cloudflare answered "allocation used up" with 2,140 neurons spent that UTC day (11,030 in the last 24
+hours). Alfred marked its day as spent, and a call that could have waited 28 s for Groq failed instead. Now a refusal
+counts nothing, one real request probes after 15, 30, then every 60 minutes (midnight included) until one succeeds,
+and a failed later provider falls back to waiting for an earlier one. Diagnostics add `neuronsLast24h` and
+`allocationBlocked`, and count allocation, capacity and rate-limit refusals apart.
+
+Verified: unit tests (fake Cloudflare), real Redis snapshot, build, lint. Not verified: against real Cloudflare,
+including whether its limit is a rolling 24 hours. A day already marked as spent before this deploy stays marked until
+00:00 UTC unless its Redis counter is corrected.
+
 ## Smaller requests (2026-11-30)
 
 Production calls were about 7,600 tokens against Groq's 8,000 a minute, so a task needing three calls failed once
@@ -42,7 +54,7 @@ an entry is not a callable function until loaded, and no longer says loading is 
 
 Route order: Groq 120B, Groq 20B, Cloudflare 120B (up to `CLOUDFLARE_LARGE_MODEL_SHARE` of the daily budget),
 Cloudflare 20B. Both Cloudflare models share one account allowance. Cloudflare's production "allocation used" code
-(4006) now stops it for the day. Needs the new env variables in Dokploy. A resumed run now refuses to repeat a change
+(4006) stopped it for the day (replaced, see above). Needs the new env variables in Dokploy. A resumed run now refuses to repeat a change
 it made before pausing (it forgot, so a model could redo a reminder or note after an approval).
 
 Fixed after the first production hour: one background call taught Groq 20B a size estimate that ruled out every chat
