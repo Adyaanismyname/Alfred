@@ -18,12 +18,13 @@ export interface CliToolDeps {
   log?: Logger;
 }
 
-const INLINE_STDOUT = 8000;
+// Every character shown here is sent to the model again on each later call of the run.
+const INLINE_STDOUT = 3000;
 const INLINE_STDERR = 1500;
 /** Largest output kept for cli_read_output. */
 const STORE_MAX = 4 * 1024 * 1024;
 /** Long output shown as its start and its end (errors and summaries are usually last); the rest stays stored. */
-const headTail = (s: string, head = 1500, tail = 3000) =>
+const headTail = (s: string, head = 1000, tail = 1500) =>
   s.length <= head + tail
     ? s
     : `${s.slice(0, head)}\n[... ${s.length - head - tail} characters omitted: use cli_read_output with outputId to search or page ...]\n${s.slice(-tail)}`;
@@ -284,7 +285,7 @@ export function registerCliTools(server: McpServer, deps: ServerDeps, c: CliTool
     input: z.object({
       outputId: z.string().uuid(),
       offset: z.number().int().min(0).optional(),
-      maxChars: z.number().int().min(200).max(8000).optional().describe('default 4000'),
+      maxChars: z.number().int().min(200).max(8000).optional().describe('default 2000'),
       find: z
         .string()
         .min(1)
@@ -312,7 +313,7 @@ export function registerCliTools(server: McpServer, deps: ServerDeps, c: CliTool
       });
       if (!row?.text) throw new ToolInputError('no stored CLI output with that id');
       const text = row.text;
-      const max = maxChars ?? 4000;
+      const max = maxChars ?? 2000;
       if (!find) {
         const from = Math.min(offset ?? 0, text.length);
         const end = Math.min(text.length, from + max);

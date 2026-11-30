@@ -203,7 +203,7 @@ dbDescribe('CLI tools (registry in Postgres, real MCP server, fake runner)', () 
       args: ['run', 'view', '4242', '-R', 'o/r', '--log-failed'],
     });
     expect(r.data.outputId).toEqual(expect.any(String));
-    expect((r.data.stdout as string).length).toBeLessThan(4700);
+    expect((r.data.stdout as string).length).toBeLessThan(2700);
     expect(r.data.stdout).toContain('Process completed with exit code 1'); // the end, where errors are
     expect(r.data.totalChars).toBe(FAILED_LOG.length);
     const hits = await call('cli_read_output', {
@@ -219,6 +219,16 @@ dbDescribe('CLI tools (registry in Postgres, real MCP server, fake runner)', () 
       maxChars: 500,
     });
     expect(page.data).toMatchObject({ nextOffset: 500 });
+  });
+
+  it('accepts every example command the cli_execute description gives the model', async () => {
+    const { description } = defaultRegistry.require('cli_execute');
+    const examples = [...description!.matchAll(/\["api",.*?"\]/g)].map(
+      (m) => JSON.parse(m[0]) as string[],
+    );
+    expect(examples).toHaveLength(2);
+    for (const args of examples)
+      expect((await call('cli_execute', { program: 'gh', args })).data).toMatchObject({ ok: true });
   });
 
   it('a write runs only with an owner approval bound to the exact arguments', async () => {
