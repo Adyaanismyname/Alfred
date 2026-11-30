@@ -132,7 +132,10 @@ function groqRoute(env: LlmEnv, d: LlmDeps, only?: { model: string; in: number; 
   return { groq, route: route satisfies Route };
 }
 
-/** One route per configured model: the main one first, then the cheaper one. Both draw on the account's allowance. */
+/**
+ * One route per account and model: the first account's main model then its cheaper one, then the same on the backup
+ * account. An account's models draw on its one allowance; the two accounts share nothing.
+ */
 function cloudflareRoutes(env: LlmEnv, d: LlmDeps): Route[] {
   if (!env.CLOUDFLARE_ENABLED) {
     d.log.warn('cloudflare is listed as a provider but CLOUDFLARE_ENABLED is not true: skipped');
@@ -155,59 +158,78 @@ function cloudflareRoutes(env: LlmEnv, d: LlmDeps): Route[] {
     throw new Error(
       `LLM_FREE_ONLY=true: CLOUDFLARE_DAILY_NEURON_BUDGET may not exceed the free ${CLOUDFLARE_FREE_NEURONS}`,
     );
-  const accountId = need('CLOUDFLARE_ACCOUNT_ID');
-  const apiToken = need('CLOUDFLARE_API_TOKEN');
-  const allocation = d.rateStore('cloudflare'); // a refusal is about the account, so both models share it
-  const route = (model: string, perMInput: number, perMOutput: number, share: number): Route => {
-    const base = perModel(
-      'cloudflare',
-      cloudflareProvider({
-        accountId,
-        apiToken,
-        model,
-        timeoutMs: env.CLOUDFLARE_REQUEST_TIMEOUT_MS,
-        thinking: env.CLOUDFLARE_THINKING,
-        fetch: d.fetch,
-      }),
-      () => model,
-      env,
-      d,
-      { expectedLatencyMs: env.CLOUDFLARE_EXPECTED_LATENCY_MS },
-    );
-    const budget = new NeuronBudgetProvider(base.llm, d.usage, {
-      route: 'cloudflare', // one allowance for the account, whichever model spends it
-      limit,
-      share,
-      reserve: env.LLM_BACKGROUND_RESERVE,
-      neuronsPerMInput: perMInput,
-      neuronsPerMOutput: perMOutput,
-      allocation,
-      now: d.now,
-    });
-    return {
-      ...base,
-      llm: budget,
-      hasRoom: (req, priority) => budget.hasRoom(req, priority),
-      neurons: (e) => budget.expected(e),
-    };
-  };
-  const small = env.CLOUDFLARE_MODEL_SMALL;
-  const large = route(
-    need('CLOUDFLARE_MODEL_CHAT'),
-    need('CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS'),
-    need('CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS'),
-    small ? env.CLOUDFLARE_LARGE_MODEL_SHARE : 1,
-  );
-  if (!small) return [large];
-  return [
-    large,
-    route(
-      small,
-      need('CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS'),
-      need('CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS'),
-      1,
-    ),
+  const accounts = [
+    {
+      name: 'cloudflare',
+      accountId: need('CLOUDFLARE_ACCOUNT_ID'),
+      apiToken: need('CLOUDFLARE_API_TOKEN'),
+    },
   ];
+  if (env.CLOUDFLARE_BACKUP_ACCOUNT_ID || env.CLOUDFLARE_BACKUP_API_TOKEN) {
+    const accountId = need('CLOUDFLARE_BACKUP_ACCOUNT_ID');
+    if (accountId.toLowerCase() === accounts[0]!.accountId.toLowerCase())
+      throw new Error(
+        'CLOUDFLARE_BACKUP_ACCOUNT_ID must be a different account: the same one would be given a second budget',
+      );
+    accounts.push({
+      name: 'cloudflare-backup',
+      accountId,
+      apiToken: need('CLOUDFLARE_BACKUP_API_TOKEN'),
+    });
+  }
+  return accounts.flatMap(({ name, accountId, apiToken }) => {
+    const allocation = d.rateStore(name); // a refusal is about the account, so both its models share it
+    const route = (model: string, perMInput: number, perMOutput: number, share: number): Route => {
+      const base = perModel(
+        name,
+        cloudflareProvider({
+          accountId,
+          apiToken,
+          model,
+          timeoutMs: env.CLOUDFLARE_REQUEST_TIMEOUT_MS,
+          thinking: env.CLOUDFLARE_THINKING,
+          fetch: d.fetch,
+        }),
+        () => model,
+        env,
+        d,
+        { expectedLatencyMs: env.CLOUDFLARE_EXPECTED_LATENCY_MS },
+      );
+      const budget = new NeuronBudgetProvider(base.llm, d.usage, {
+        route: name, // one allowance for the account, whichever model spends it
+        limit,
+        share,
+        reserve: env.LLM_BACKGROUND_RESERVE,
+        neuronsPerMInput: perMInput,
+        neuronsPerMOutput: perMOutput,
+        allocation,
+        now: d.now,
+      });
+      return {
+        ...base,
+        llm: budget,
+        hasRoom: (req, priority) => budget.hasRoom(req, priority),
+        neurons: (e) => budget.expected(e),
+      };
+    };
+    const small = env.CLOUDFLARE_MODEL_SMALL;
+    const large = route(
+      need('CLOUDFLARE_MODEL_CHAT'),
+      need('CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS'),
+      need('CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS'),
+      small ? env.CLOUDFLARE_LARGE_MODEL_SHARE : 1,
+    );
+    if (!small) return [large];
+    return [
+      large,
+      route(
+        small,
+        need('CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS'),
+        need('CLOUDFLARE_SMALL_NEURONS_PER_M_OUTPUT_TOKENS'),
+        1,
+      ),
+    ];
+  });
 }
 
 export async function buildLlm(env: LlmEnv, d: LlmDeps) {

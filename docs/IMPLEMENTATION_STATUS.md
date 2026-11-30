@@ -17,6 +17,12 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
 
+## A backup Cloudflare account (2026-11-30; see [PROVIDERS.md](./PROVIDERS.md))
+
+Optional `CLOUDFLARE_BACKUP_ACCOUNT_ID` / `_API_TOKEN`: routes after the first account's, with its own neuron count and
+refusal state (`cloudflare-backup`). Verified with a fake Cloudflare (refusal on the first account, answer from the
+second, own token each). Not verified: two real accounts.
+
 ## A refused Cloudflare allowance (2026-11-30; see [PROVIDERS.md](./PROVIDERS.md))
 
 Production: Cloudflare answered "allocation used up" with 2,140 neurons spent that UTC day (11,030 in the last 24
