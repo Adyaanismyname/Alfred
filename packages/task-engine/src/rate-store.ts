@@ -1,6 +1,12 @@
 import { Redis } from 'ioredis';
 import type { ConnectionOptions } from 'bullmq';
-import { utcDay, type RateState, type RateStateStore, type UsageStore } from '@alfred/llm-provider';
+import {
+  neuronsLast24h,
+  utcDay,
+  type RateState,
+  type RateStateStore,
+  type UsageStore,
+} from '@alfred/llm-provider';
 
 const KEY = 'alfred:llm:capacity';
 /** Long enough to carry a daily budget across a quiet day. */
@@ -66,6 +72,8 @@ export const rateKey = (route: string) => `${KEY}:${route}`;
 export interface RouteSnapshot {
   route: string;
   today: Record<string, number>;
+  /** Where neurons were spent in it (see `neuronsLast24h`). */
+  neuronsLast24h?: number;
   inFlight: number;
   rate: RateState;
 }
@@ -116,12 +124,19 @@ export class RedisUsageStore implements UsageStore {
     const routes = (await this.redis.smembers(`${this.prefix}:routes`)).sort();
     return Promise.all(
       routes.map(async (route) => {
-        const [today, inFlight, rate] = await Promise.all([
+        const [today, rolling, inFlight, rate] = await Promise.all([
           this.read(route, utcDay(now)),
+          neuronsLast24h(this, route, now),
           this.redis.zcount(`${this.prefix}:inflight:${route}`, now, '+inf'),
           this.redis.get(rateKey(route)),
         ]);
-        return { route, today, inFlight, rate: parse(rate) };
+        return {
+          route,
+          today,
+          ...(rolling ? { neuronsLast24h: rolling } : {}),
+          inFlight,
+          rate: parse(rate),
+        };
       }),
     );
   }

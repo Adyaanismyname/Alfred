@@ -185,21 +185,22 @@ export class FailoverProvider implements LlmProvider {
       }
     }
 
+    // Nobody is worth it by comparison, or the ones that were have just failed, but somebody can still take it within
+    // the cap: the quickest of those.
+    const best = waiting
+      .filter((w) => w.delay <= cap)
+      .sort((a, b) => a.delay + views[a.i]!.latencyMs - (b.delay + views[b.i]!.latencyMs))[0];
+    if (best) {
+      // it was passed over only for now: it is not a switch if it is the one that answers
+      const own = this.id(views[best.i]!.route, req);
+      const res = await this.attempt(views[best.i]!, req, { ...callOpts, maxWaitMs: cap });
+      return routed(
+        res,
+        best.i,
+        switches.filter((s) => s.from !== own),
+      );
+    }
     if (!errors.length) {
-      // Nobody is worth it by comparison, but somebody can still take it within the cap: the quickest of those.
-      const best = waiting
-        .filter((w) => w.delay <= cap)
-        .sort((a, b) => a.delay + views[a.i]!.latencyMs - (b.delay + views[b.i]!.latencyMs))[0];
-      if (best) {
-        // it was passed over only for now: it is not a switch if it is the one that answers
-        const own = this.id(views[best.i]!.route, req);
-        const res = await this.attempt(views[best.i]!, req, { ...callOpts, maxWaitMs: cap });
-        return routed(
-          res,
-          best.i,
-          switches.filter((s) => s.from !== own),
-        );
-      }
       if (views.every((v) => v.limit === 'too_large'))
         throw new LlmError('request is larger than any provider allows', 'bad_request', {
           status: 413,

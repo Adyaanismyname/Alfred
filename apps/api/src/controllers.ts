@@ -576,6 +576,16 @@ export class DiagnosticsController {
       ...(r.today.neuronLimit !== undefined
         ? { neuronsRemaining: Math.max(0, r.today.neuronLimit - (r.today.neurons ?? 0)) }
         : {}),
+      // the provider refused its allowance: since when, how often, and when a request may next try
+      ...(r.rate.allocation
+        ? {
+            allocationBlocked: {
+              since: new Date(r.rate.allocation.since).toISOString(),
+              refusals: r.rate.allocation.refusals,
+              nextProbeAt: new Date(r.rate.allocation.probeAt).toISOString(),
+            },
+          }
+        : {}),
     }));
 
     const runs = await p.$queryRaw<unknown[]>`
@@ -625,7 +635,7 @@ export class DiagnosticsController {
 
     return {
       windowHours: q.hours,
-      note: 'Latency per call (model_usage) excludes time spent waiting between retries; see events.totalWaitedMs. Rate-limit and retry fields exist only for calls made after this endpoint shipped.',
+      note: "Latency per call (model_usage) excludes time spent waiting between retries; see events.totalWaitedMs. Rate-limit and retry fields exist only for calls made after this endpoint shipped. neuronsRemaining is what is left of Alfred's own UTC-day budget, not a promise from Cloudflare: see neuronsLast24h and allocationBlocked.",
       modelUsage: rows(usage),
       providerSwitches: rows(switches),
       routing: rows(routing),

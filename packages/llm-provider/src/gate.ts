@@ -37,6 +37,14 @@ export interface Booking {
   until: number;
 }
 
+/** Set by an allowance refusal, cleared by the first request that succeeds afterwards. */
+export interface AllocationBlock {
+  since: number;
+  refusals: number;
+  /** The earliest a request may be sent to find out whether the allowance is back. */
+  probeAt: number;
+}
+
 /** Everything known about one `provider:model`, shared by every worker. */
 export interface RateState {
   cooldownUntil?: number;
@@ -47,6 +55,8 @@ export interface RateState {
   seq?: number;
   /** The newest booking whose response headers were applied: an older answer arriving late is ignored. */
   headerSeq?: number;
+  /** The account-wide record that the provider says its allowance is used up (quota.ts). */
+  allocation?: AllocationBlock;
   /** Moving averages of what this route actually did. */
   latencyMs?: number;
   outputTokens?: number;

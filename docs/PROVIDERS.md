@@ -43,7 +43,10 @@ been run against the real providers.**
 | Empty reply, or a tool call without a name or JSON object | next provider (a failed inference); no breaker         |
 | Request too large (413)                                   | next provider                                          |
 | Other rejected request on either Groq model               | not switched: the agent loop tells the model to fix it |
-| Cloudflare's daily budget (or the model's share) is spent | skipped until 00:00 UTC                                |
+| Alfred's own daily budget (or the model's share) is spent | skipped until 00:00 UTC                                |
+| Cloudflare says the allowance is used up (3036, 4006)     | skipped; one request tries again later (below)         |
+| Cloudflare out of capacity (3040)                         | next provider; that model is left alone for 15 s       |
+| A later provider fails while an earlier one is only busy  | the earlier one is waited for, within the same limit   |
 
 If no provider can take the call within `LLM_ROUTING_MAX_WAIT_MS` (20 s; `LLM_ROUTING_MID_TASK_MAX_WAIT_MS`, 40 s,
 once the task has used tools), the call is refused at once: a chat message
@@ -94,6 +97,14 @@ no reliably "non-private" request, so Cloudflare receives **nothing** unless `CL
 - Alfred reserves each call's worst case in Redis before sending it and refuses calls beyond
   `CLOUDFLARE_DAILY_NEURON_BUDGET`. If Redis is unreachable, Cloudflare is not called. Background work may use
   only 70% (`LLM_BACKGROUND_RESERVE`).
+- **The reset is not always what is documented.** Cloudflare has answered "used up" (4006, listed nowhere; the
+  documented code is 3036) while its dashboard showed 2,140 of 10,000 for the day and 11,030 for the last 24 hours (seen
+  here 2026-11-30; others report it in
+  [cloudflare-docs#34137](https://github.com/cloudflare/cloudflare-docs/issues/34137), open and unanswered). A rolling
+  window would explain it; that is **not confirmed**, so Alfred assumes neither.
+- **After such a refusal** both models are skipped and one real request is let through after 15 minutes, then after 30,
+  then hourly, until one succeeds. It is only sent when routing would use Cloudflare anyway, a refused one is not
+  counted as spent, and midnight does not clear the block. No extra model call is made.
 - `LLM_FREE_ONLY=true` refuses a budget above 10,000. It cannot control your Groq plan: on a paid Groq plan, Groq
   bills as usual.
 - **Capacity, as arithmetic**, for a call of 6,400 input and 250 output tokens (the 2026-11-29 production average):
@@ -139,7 +150,10 @@ Keep your other `GROQ_*` variables. The worker logs `inference ready` with the p
   allowance and expected latency, estimated and actual tokens and neurons, latency and time waited.
 - `GET /v1/diagnostics/llm`: `routing` (the same, summed by provider and reason), `recentRouting` (last 20 calls),
   `providerSwitches`, `modelUsage`, and `providersToday` with failures by kind, token and estimate sums, waiting,
-  neurons used and remaining, requests in flight and the live budget state.
+  neurons used and remaining, requests in flight and the live budget state. The `cloudflare` row has the UTC day
+  (`today.neurons`) beside `neuronsLast24h` (whole hours, so up to one hour more; only what Alfred spent, counted from
+  when this shipped), `allocationRefusals`, `capacityRefusals` and `rateLimited` counted apart, and
+  `allocationBlocked` with the next time a request may try.
 
 ## Benchmarks
 

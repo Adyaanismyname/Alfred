@@ -2,7 +2,6 @@
 // https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/ (errors: .../platform/errors/)
 import { LlmError } from './index.js';
 import { OpenAiCompatibleProvider, type OpenAiCompatibleConfig } from './openai.js';
-import { msToUtcMidnight } from './quota.js';
 
 export interface CloudflareConfig {
   accountId: string;
@@ -14,7 +13,7 @@ export interface CloudflareConfig {
   fetch?: typeof fetch;
 }
 
-/** The daily free allocation is used up (resets 00:00 UTC). */
+/** The daily free allocation is used up. When it comes back is not assumed: the neuron budget probes (quota.ts). */
 export const CF_ALLOCATION_USED = '3036';
 /** Production sends this one for the same thing; the errors page lists 3036. */
 const CF_ALLOCATION_USED_ALSO = '4006';
@@ -44,7 +43,6 @@ export function cloudflareConfig(c: CloudflareConfig): OpenAiCompatibleConfig {
         return new LlmError('cloudflare daily free allocation used up', 'rate_limit', {
           status: f.status,
           code: CF_ALLOCATION_USED, // the one code the budget watches for
-          retryAfterMs: msToUtcMidnight(Date.now()),
         });
       if (f.code === CF_OUT_OF_CAPACITY)
         return new LlmError('cloudflare out of capacity', 'rate_limit', {
