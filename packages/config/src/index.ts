@@ -299,6 +299,12 @@ export const cloudflareEnv = z.object({
     .regex(/^[A-Za-z0-9]{1,64}$/, 'CLOUDFLARE_ACCOUNT_ID is the hex id from the dashboard')
     .optional(),
   CLOUDFLARE_API_TOKEN: z.string().min(1).optional(),
+  /** A second account, used when the first cannot take a call. Same models, rates and budget, counted separately. */
+  CLOUDFLARE_BACKUP_ACCOUNT_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9]{1,64}$/, 'CLOUDFLARE_BACKUP_ACCOUNT_ID is the hex id from the dashboard')
+    .optional(),
+  CLOUDFLARE_BACKUP_API_TOKEN: z.string().min(1).optional(),
   /** No default on purpose, like every model and price here. */
   CLOUDFLARE_MODEL_CHAT: z.string().min(1).optional(),
   CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS: z.coerce.number().positive().optional(),

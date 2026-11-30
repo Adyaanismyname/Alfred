@@ -87,6 +87,68 @@ describe('provider configuration', () => {
     expect(await small!.hasRoom!(ask, 'interactive')).toBe(false);
   });
 
+  const backup = { CLOUDFLARE_BACKUP_ACCOUNT_ID: 'def', CLOUDFLARE_BACKUP_API_TOKEN: 'u' };
+
+  it('puts the backup account after the first, each with its own allowance', async () => {
+    const d = deps();
+    const both = env({ ...four, ...backup });
+    expect(await names(both, d)).toEqual([
+      'groq:g',
+      'groq:s',
+      'cloudflare:cf-model',
+      'cloudflare:cf-small',
+      'cloudflare-backup:cf-model',
+      'cloudflare-backup:cf-small',
+    ]);
+    const { routes } = await buildLlm(both, d);
+    await d.usage.add('cloudflare', new Date().toISOString().slice(0, 10), { neurons: 9000 });
+    const ask = { profile: 'chat' as const, messages: [], maxOutputTokens: 1 };
+    const room = await Promise.all(routes.slice(2).map((r) => r.hasRoom!(ask, 'interactive')));
+    expect(room).toEqual([false, false, true, true]);
+  });
+
+  it('answers from the backup account when the first one refuses, and then leaves the first alone', async () => {
+    const sent: string[] = [];
+    const { llm } = await buildLlm(
+      env({ ...backup, LLM_PROVIDER_PRIMARY: 'cloudflare', LLM_PROVIDER_FALLBACKS: '' }),
+      {
+        ...deps(),
+        fetch: async (url, init) => {
+          const account = /accounts\/(\w+)\//.exec(String(url))![1]!;
+          const auth = new Headers(init?.headers).get('authorization');
+          sent.push(`${account} ${auth}`);
+          return account === 'abc'
+            ? Response.json({ errors: [{ code: 4006, message: 'used up' }] }, { status: 429 })
+            : Response.json({
+                choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+                usage: { prompt_tokens: 10, completion_tokens: 2 },
+              });
+        },
+      },
+    );
+    const ask = {
+      profile: 'chat' as const,
+      messages: [{ role: 'user' as const, content: 'hi' }],
+      maxOutputTokens: 10,
+    };
+    await expect(llm.chat(ask)).resolves.toMatchObject({ provider: 'cloudflare-backup' });
+    await expect(llm.chat(ask)).resolves.toMatchObject({ provider: 'cloudflare-backup' });
+    // each account is sent its own token
+    expect(sent).toEqual(['abc Bearer t', 'def Bearer u', 'def Bearer u']);
+  });
+
+  it('refuses half a backup account, or the first account again', async () => {
+    await expect(names(env({ CLOUDFLARE_BACKUP_ACCOUNT_ID: 'def' }))).rejects.toThrow(
+      'CLOUDFLARE_BACKUP_API_TOKEN',
+    );
+    await expect(names(env({ CLOUDFLARE_BACKUP_API_TOKEN: 'u' }))).rejects.toThrow(
+      'CLOUDFLARE_BACKUP_ACCOUNT_ID',
+    );
+    await expect(names(env({ ...backup, CLOUDFLARE_BACKUP_ACCOUNT_ID: 'ABC' }))).rejects.toThrow(
+      'different account',
+    );
+  });
+
   it('refuses a second Cloudflare model without its neuron rates', async () => {
     await expect(names(env({ CLOUDFLARE_MODEL_SMALL: 'cf-small' }))).rejects.toThrow(
       'CLOUDFLARE_SMALL_NEURONS_PER_M_INPUT_TOKENS',

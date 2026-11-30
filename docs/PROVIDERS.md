@@ -8,6 +8,7 @@ the first of these that has room:
    separately.
 3. **Cloudflare 120B**: while today's Cloudflare spend is within `CLOUDFLARE_LARGE_MODEL_SHARE` (half) of the budget.
 4. **Cloudflare 20B** (`CLOUDFLARE_MODEL_SMALL`): for the rest of the allowance; it costs about 55% as many neurons.
+5. **The backup Cloudflare account**, if set: its 120B, then its 20B, when the routes above cannot take the call.
 
 The two second models are optional; without them the order is Groq, then Cloudflare. It is arithmetic only: no model
 decides, and no message text is looked at.
@@ -112,6 +113,18 @@ no reliably "non-private" request, so Cloudflare receives **nothing** unless `CL
   Groq's 200,000 daily tokens are about 30 calls per model, **about 60** with both, at most one a minute per model.
   Requests above Groq's 8,000 tokens a minute can only go to Cloudflare. Smaller prompts are the only way to get more
   for free.
+
+## A backup Cloudflare account
+
+Set `CLOUDFLARE_BACKUP_ACCOUNT_ID` and `CLOUDFLARE_BACKUP_API_TOKEN` (both, and a different account from the first).
+It is used when the first account's routes are over Alfred's budget, refused by Cloudflare or failing. It takes the same
+models, rates, budget, share and consent. Its neurons, refusals and retries are kept apart, as the `cloudflare-backup`
+rows in diagnostics. The first account is preferred again as soon as it can take a call.
+
+- Requests go to that account too, so use only one you control.
+- `LLM_FREE_ONLY` limits Alfred's budget per account; it cannot tell which plan either account is on.
+- No Cloudflare rule found says whether a second free account may be used to get past the daily allocation (looked
+  2026-11-30). Read their terms first: an account found breaking them can be suspended.
 
 ## Setup (Dokploy)
 
