@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { REPO_RE, type CodingTurnResult } from '@alfred/contracts';
+import { CODING_MAX_DELIVERY, REPO_RE, type CodingTurnResult } from '@alfred/contracts';
 import type { PrismaClient } from '@alfred/database';
+import type { ArtifactStore } from '@alfred/integrations';
 import {
   checkTests,
   describeTests,
   GitHubError,
+  storeTaskFiles,
   type CodingRunner,
   type GitHubRepos,
 } from '@alfred/integrations/coding';
 import { CODING_TASK, type TaskService } from '@alfred/task-engine';
 import { formatLocal } from '@alfred/toolkit';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
+import { DELIVERY_NOTE, sendFilesToOwner } from './delivery.js';
 import { resolveRepo } from './repo-resolve.js';
 
 export interface CodingToolDeps {
@@ -24,6 +27,9 @@ export interface CodingToolDeps {
   /** Repositories allowed for delegation; empty = the runner's token's, plus any the owner names in full. */
   repos: string[];
   timezone: string;
+  /** Where files for the owner are kept until WhatsApp has sent them. */
+  artifacts: Pick<ArtifactStore, 'put'>;
+  outboundChanged?: (ms: number) => Promise<void>;
 }
 
 const ACTIVE = ['queued', 'running'];
@@ -42,7 +48,7 @@ const TaskId = z.uuid().describe('the coding task id (from coding_start or codin
 const Summary = z.object({
   taskId: z.string(),
   title: z.string(),
-  repo: z.string(),
+  repo: z.string().nullable().describe('null: a scratch task without a repository'),
   branch: z.string(),
   status: z.string(),
   updatedAt: z.string(),
@@ -82,6 +88,11 @@ const Detail = Summary.extend({
     })
     .nullable(),
   headSha: z.string().nullable().describe('pass to coding_create_pr'),
+  files: z
+    .array(z.object({ path: z.string(), sizeBytes: z.number() }))
+    .describe(
+      'finished files Claude left for the owner in its output folder (last turn); send them with coding_send_files',
+    ),
   costUsd: z.number().describe("Claude Code's own estimate, all turns"),
   inputTokens: z.number(),
   outputTokens: z.number(),
@@ -200,8 +211,9 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
         .trim()
         .min(1)
         .max(140)
+        .optional()
         .describe(
-          'the project name as the owner said it (your own code, Alfred, included) or a full name from coding_status; it is looked up, so never add an account name you do not know',
+          'OMIT unless the owner named a project or repository: with none, Claude works in an empty scratch directory (a document, a script, research, a quick analysis). Never pick a repository (Alfred included) the owner did not mean. A project name as the owner said it, or a full name from coding_status; it is looked up, so never add an account name you do not know',
         ),
       instructions: z
         .string()
@@ -214,11 +226,17 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
         .optional()
         .describe('branch to start from; default: the repository default branch'),
       title: z.string().min(1).max(80).optional().describe('a few words naming the task'),
+      sendFiles: z
+        .boolean()
+        .optional()
+        .describe(
+          'true when the owner wants the finished document(s) or file(s) on WhatsApp ("write me a report", "make a PDF of..."): they are sent with the completion message. Otherwise leave out; they can still be sent later with coding_send_files',
+        ),
     }),
     output: z.object({
       taskId: z.string(),
       status: z.string(),
-      repo: z.string(),
+      repo: z.string().nullable(),
       branch: z.string(),
       queuedBehind: z.number().describe('other coding tasks ahead of this one'),
       note: z.string(),
@@ -227,15 +245,18 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
       const key = ctx.idempotencyKey ?? randomUUID();
       const existing = await prisma.codingTask.findUnique({ where: { idempotencyKey: key } });
       // nothing is created or queued for a repository that has not been verified
-      const repo =
-        existing?.repo ??
-        (await resolveRepo({
-          requested: a.repo,
-          base: a.base,
-          allowed: c.repos,
-          runner: c.runner,
-          ownerNamed: (r) => ownerNamed(key, r),
-        }));
+      const repo = existing
+        ? existing.repo
+        : a.repo
+          ? await resolveRepo({
+              requested: a.repo,
+              base: a.base,
+              allowed: c.repos,
+              runner: c.runner,
+              ownerNamed: (r) => ownerNamed(key, r),
+            })
+          : null;
+      if (!repo && a.base) throw new ToolInputError('"base" only applies to a repository');
       const title = a.title ?? clip(a.instructions.split('\n')[0]!.trim(), 80);
       const id = existing?.id ?? randomUUID();
       const t =
@@ -246,6 +267,7 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
             repo,
             title,
             base: a.base ?? null,
+            sendFiles: a.sendFiles ?? false,
             branch: `claude/${slug(title)}-${id.slice(0, 8)}`,
             pending: [a.instructions],
             idempotencyKey: key,
@@ -261,7 +283,9 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
         repo: t.repo,
         branch: t.branch,
         queuedBehind,
-        note: 'Claude works in the background in its own copy of the repository; the owner gets a message when it finishes. Nothing is pushed without their approval.',
+        note: t.repo
+          ? 'Claude works in the background in its own copy of the repository; the owner gets a message when it finishes. Nothing is pushed without their approval.'
+          : `Claude works in the background in an empty scratch directory (no repository); the owner gets a message when it finishes${t.sendFiles ? ', with the finished files' : ''}.`,
       };
     },
   });
@@ -346,6 +370,7 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
               }
             : null,
           headSha: t.headSha,
+          files: r?.outputs ?? [],
           costUsd: Math.round(t.costUsd * 100) / 100,
           inputTokens: t.inputTokens,
           outputTokens: t.outputTokens,
@@ -369,10 +394,18 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
         .max(8000)
         .optional()
         .describe('a follow-up instruction; omit to just resume a paused or interrupted task'),
+      sendFiles: z
+        .boolean()
+        .optional()
+        .describe(
+          'true when the owner now wants the finished file(s) on WhatsApp when this turn ends ("make it a PDF and send it")',
+        ),
     }),
     output: z.object({ taskId: z.string(), status: z.string(), note: z.string() }),
-    handler: async ({ taskId, message }, ctx) => {
+    handler: async ({ taskId, message, sendFiles }, ctx) => {
       const t = await find(taskId);
+      if (sendFiles)
+        await prisma.codingTask.update({ where: { id: taskId }, data: { sendFiles: true } });
       const text = message?.trim() || 'Continue where you left off.';
       // Claude is busy with this task: the message becomes the next turn of the same session.
       const queued = await prisma.codingTask.updateMany({
@@ -474,6 +507,73 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
   });
 
   defineTool(server, deps, {
+    name: 'coding_send_files',
+    title: 'Send a coding task’s files to the owner',
+    input: z.object({
+      taskId: TaskId,
+      paths: z
+        .array(z.string().min(1).max(300))
+        .min(1)
+        .max(CODING_MAX_DELIVERY)
+        .optional()
+        .describe(
+          'files of the task, as listed in coding_status files (or any other file of its directory); default: all the files listed there',
+        ),
+      caption: z.string().max(500).optional().describe('shown under the first file'),
+    }),
+    output: z.object({
+      files: z.array(
+        z.object({
+          path: z.string(),
+          filename: z.string().nullable(),
+          status: z.enum(['sent', 'delivered', 'read', 'queued', 'failed']),
+          error: z.string().nullable(),
+        }),
+      ),
+      ok: z.boolean().describe('false if any file failed'),
+      note: z.string(),
+    }),
+    handler: async ({ taskId, paths, caption }, ctx) => {
+      const t = await find(taskId);
+      if (ACTIVE.includes(await statusOf(t)))
+        throw new ToolInputError('Claude is still working on this task; wait until it finishes');
+      const want =
+        paths ??
+        ((t.result as unknown as CodingTurnResult | null)?.outputs ?? []).map((o) => o.path);
+      if (!want.length)
+        throw new ToolInputError(
+          'Claude has left no file for the owner in this task; ask it to make one (coding_message)',
+        );
+      const { stored, failed } = await storeTaskFiles(c.runner, c.artifacts, taskId, want);
+      const sent = stored.length
+        ? await sendFilesToOwner(
+            prisma,
+            stored.map((f, i) => ({
+              attachmentId: f.attachmentId,
+              key: `codingfile:${f.attachmentId}`,
+              caption: i === 0 ? caption : undefined,
+            })),
+            { correlationId: ctx.correlationId, outboundChanged: c.outboundChanged },
+          )
+        : null;
+      const files = [
+        ...stored.map((f) => ({
+          path: f.path,
+          filename: f.filename,
+          ...sent!.get(`codingfile:${f.attachmentId}`)!,
+        })),
+        ...failed.map((f) => ({
+          path: f.path,
+          filename: null,
+          status: 'failed' as const,
+          error: f.error,
+        })),
+      ];
+      return { files, ok: files.every((f) => f.status !== 'failed'), note: DELIVERY_NOTE };
+    },
+  });
+
+  defineTool(server, deps, {
     name: 'coding_create_pr',
     title: 'Open a pull request',
     input: z.object({
@@ -502,6 +602,10 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
           'pull requests are not set up: CODING_GITHUB_TOKEN is missing on the MCP server',
         );
       const t = await find(a.taskId);
+      if (!t.repo)
+        throw new ToolInputError(
+          'this task has no repository, so there is no pull request; send its files with coding_send_files',
+        );
       if (t.repo.toLowerCase() !== a.repo.toLowerCase())
         throw new ToolInputError(`task ${a.taskId} works on ${t.repo}, not ${a.repo}`);
       if (ACTIVE.includes(t.status))

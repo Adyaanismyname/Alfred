@@ -57,11 +57,12 @@ COPY --from=gh /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates
 
 # ---- coding-runtime: the coding-runner app plus what Claude Code needs to work on a repository (docs/CODING.md).
 # Claude Code itself is the native binary in the Agent SDK's per-platform package (linux-arm64 / linux-x64), which
-# pnpm installs for the architecture being built. git, gh (a read-only token at most) and pnpm for running tests.
+# pnpm installs for the architecture being built. git, gh (a read-only token at most) and pnpm for running tests,
+# python3 (with venv) for scripts and for building documents from libraries Claude installs in the task directory.
 FROM runtime AS coding-runtime
 USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv \
  && apt-get clean && rm -rf /var/lib/apt/lists/* \
  && npm install -g pnpm@12.23.0 \
  && mkdir -p /work && chown node:node /work

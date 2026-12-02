@@ -8,6 +8,9 @@ Alfred can hand software work to Claude Code and stay available while it runs. O
 - "what is Claude working on?" / "show me what it changed"
 - "tell it to use Redis instead" / "stop that" / "continue"
 - "open a PR for it"
+- "write me a short report on X and send it" (no repository: a document, a script, research; the finished file comes
+  to this chat)
+- "send me the PDF" (after any task)
 
 Alfred orchestrates: it starts the task, passes your words along, relays results and asks before anything leaves
 the sandbox. Claude Code does the engineering in its own checkout.
@@ -29,18 +32,19 @@ coding_tasks (state, usage, report, diff) ── Notification ──► WhatsApp
 "open a PR" ─► coding_create_pr (your approval) ─► mcp-server ─► GitHub REST (blobs, tree, commit, ref, pull)
 ```
 
-**The tools.** Seven tools, about 200 catalog tokens in total. In `AGENT_TOOL_MODE=catalog` they are loaded only when
+**The tools.** Eight tools, about 230 catalog tokens in total. In `AGENT_TOOL_MODE=catalog` they are loaded only when
 needed, and the conversation tool cache keeps them for follow-ups.
 
-| Tool               | What it does                                                                                                                                                                                       | Policy                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `coding_start`     | Starts a task on a repository you name (optional base branch). It returns at once with the `taskId`.                                                                                               | internal              |
-| `coding_status`    | With no id: recent tasks and the repos Claude can work on (`repoQuery` finds one by name). With an id: progress, Claude's report with test results checked, changed files, cost, PR and `headSha`. | read                  |
-| `coding_message`   | Sends a follow-up instruction to the same session and branch, or resumes a paused or interrupted task.                                                                                             | internal              |
-| `coding_cancel`    | Stops the task. Work so far stays on its branch.                                                                                                                                                   | internal              |
-| `coding_diff`      | The unified diff against the base, paged, or one file.                                                                                                                                             | read                  |
-| `coding_create_pr` | Pushes the branch and opens or updates a pull request.                                                                                                                                             | **approval** + verify |
-| `coding_verify_pr` | An independent read of the pull request: open, with the expected commit.                                                                                                                           | read                  |
+| Tool                | What it does                                                                                                                                                                                                                      | Policy                |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `coding_start`      | Starts a task on a repository you name (optional base branch), or on none: omit `repo` and Claude works in an empty scratch directory. `sendFiles` asks for the finished files on WhatsApp. It returns at once with the `taskId`. | internal              |
+| `coding_status`     | With no id: recent tasks and the repos Claude can work on (`repoQuery` finds one by name). With an id: progress, Claude's report with test results checked, changed files, finished `files`, cost, PR and `headSha`.              | read                  |
+| `coding_send_files` | Sends finished files (default: the ones `coding_status` lists, or any file of the task) to your WhatsApp. Reports per file whether WhatsApp took it.                                                                              | internal              |
+| `coding_message`    | Sends a follow-up instruction to the same session and branch, or resumes a paused or interrupted task.                                                                                                                            | internal              |
+| `coding_cancel`     | Stops the task. Work so far stays on its branch.                                                                                                                                                                                  | internal              |
+| `coding_diff`       | The unified diff against the base, paged, or one file.                                                                                                                                                                            | read                  |
+| `coding_create_pr`  | Pushes the branch and opens or updates a pull request.                                                                                                                                                                            | **approval** + verify |
+| `coding_verify_pr`  | An independent read of the pull request: open, with the expected commit.                                                                                                                                                          | read                  |
 
 `coding_status` replaces the separate list, result and resume tools from the brief, and `coding_message` with no
 message covers resume. Fewer tools cost less context; there is no keyword routing. The model picks the tool and the
@@ -61,6 +65,32 @@ A refusal creates no task and tells the model why (`repository_not_found`, `repo
 `repository_unverified`). `coding_status` searches the list by name and description. The tokens' repository selection
 is the limit: "All repositories" for everything, "Only select repositories" to narrow it. A pull request also needs
 the write token to cover that repository. Setting `CODING_REPOS` turns this into a fixed allowlist.
+
+**If it only ever works on one repository,** the token is the reason, not Alfred: both GitHub tokens choose their
+repositories under "Repository access", and a token limited to Alfred can see nothing else. Select "All
+repositories" (or add the ones you want), keep `CODING_REPOS` empty, and say the project's name.
+
+## Work without a repository, and files for you
+
+Most work is not a pull request. Omit `repo` and Claude gets an empty, git-initialised directory (branch
+`claude/…`, nothing on GitHub) to build a document, script, spreadsheet or analysis in, with web search and fetch,
+npm and python3 (install libraries with `npm install` or `python3 -m venv .venv`; both are git-ignored).
+
+**Finished documents.** Claude is told to put anything meant for you in `./.alfred-out/`. That folder is excluded from
+git, so a repository task's commit and pull request never contain your report.
+
+- **At the end of every turn** the runner lists the folder (up to 20 files) in the result; `coding_status` shows it
+  as `files`, and the completion notice names the files.
+- **`sendFiles: true`** (the model sets it when you ask for the file, e.g. "write me a report and send it"): the worker
+  copies the files into Alfred's file store when the turn succeeds and the notice carries their ids. The WhatsApp
+  channel sends them right after the notice text, whenever the notice is released (message-order hold, quiet hours).
+  A file that cannot be sent (executable, over 25 MB) is named in the notice.
+- **Later**: "send me the PDF" → `coding_send_files` (any file of the task directory, up to 10).
+
+**Guardrails.** The runner resolves every path through links and serves only regular files inside that task's
+directory (never `.git`, another task, or the runner's own session and credential folders, even through a link). The
+file store refuses executables and anything over its size limit. The recipient is always your own chat. Nothing is
+sent on its own unless you asked for it.
 
 **Message order.** A task can fail within seconds, while Alfred is still writing "queued". Its notice is held until
 that reply is queued for sending (15 minutes at most).
@@ -297,6 +327,10 @@ for anything built on the Agent SDK points to API keys. Whether a personal orche
   tasks keep their latency.
   - Measured: chat tasks, p50 / p95, idle 62 / 152 ms vs during a coding turn 60 / 65 ms (includes 10 ms test
     polling and 30 ms of simulated work).
+- **Scratch and delivery tests.** The runner (2): a task with no repository, `.alfred-out` listed but never committed,
+  files fetched, and every escape refused (traversal, absolute path, `.git`, links out). End to end (3): a task with
+  no repository whose files ride on the notice, files not asked for then sent on request, refusals per file, the WhatsApp
+  channel sending a notice's files once, right after its text.
 - **Eval oracle.** The 60-task oracle was moved to the new tool names and stays at 100%.
 
 A live test with a real credential has not been run: no Claude credential was available to this change. See below.
@@ -318,6 +352,8 @@ Verified by execution:
 
 Not verified:
 
+- **Documents made by a real Claude** (PDF/DOCX/XLSX from npm or python libraries inside the container), the
+  `python3` addition to the image, and real WhatsApp delivery of the files.
 - **The full `coding-runtime` image build.** It was stopped: downloading the 184 MB binary inside Docker ran at a few
   kB/s on this machine. The Dockerfile stage itself is untested.
 - a real Claude Code turn: real model, real tool use, the structured report, cost figures
@@ -337,4 +373,7 @@ Not verified:
 - **Base fixed at the first turn.** It is not rebased later; GitHub shows any conflicts. Large or binary-heavy changes
   are refused (20 MB / 500 files per publish); submodules are not supported.
 - **No auto-resume.** Turns do not survive a deploy; interrupted tasks wait for you to say "continue".
-- **One repository per task**, on github.com only.
+- **One repository per task**, on github.com only. A task with no repository has no pull request, and Alfred cannot
+  create a new GitHub repository from it (a token that can create repositories is a bigger grant than this needs).
+- **Documents are only as good as the tools in the image**: node and python3 are there; LibreOffice and similar are not.
+  Claude installs libraries inside the task directory each time.

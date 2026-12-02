@@ -1,4 +1,4 @@
-import type { CodingDiffStat, CodingTurnResult } from '@alfred/contracts';
+import type { CodingDiffStat, CodingOutput, CodingTurnResult } from '@alfred/contracts';
 
 export type CodingStatus =
   'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
@@ -52,6 +52,15 @@ export function describeTests(tests: CheckedTest[]): string {
     .join('; ')}.`;
 }
 
+const size = (n: number) =>
+  n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} kB` : `${(n / 1048576).toFixed(1)} MB`;
+
+export function describeOutputs(files: CodingOutput[] | undefined, max = 5): string {
+  if (!files?.length) return '';
+  const names = files.slice(0, max).map((f) => `${f.path.split('/').pop()} (${size(f.sizeBytes)})`);
+  return `Files: ${names.join(', ')}${files.length > max ? ` and ${files.length - max} more` : ''}.`;
+}
+
 /**
  * The owner's message when a turn ends. Built by code from the execution record: the status, what changed and
  * which test results were checked come from the runner, not from Claude's own description.
@@ -59,14 +68,17 @@ export function describeTests(tests: CheckedTest[]): string {
 export function codingNotice(
   t: {
     title: string;
-    repo: string;
+    repo: string | null;
     branch: string;
     status: CodingStatus;
     lastError?: string | null;
+    sendFiles?: boolean;
   },
   r?: CodingTurnResult | null,
+  /** What happened to the files this task was asked to send (only when it was asked to). */
+  delivery?: { sent: number; failed: Array<{ path: string; error: string }> },
 ): { title: string; body: string } {
-  const where = `${t.repo}, branch ${t.branch}`;
+  const where = t.repo ? `${t.repo}, branch ${t.branch}` : 'No repository (scratch work)';
   const usage = r
     ? `${r.usage.turns} steps, about $${r.usage.costUsd.toFixed(2)}, ${Math.max(1, Math.round(r.usage.durationMs / 60_000))} min.`
     : '';
@@ -74,13 +86,21 @@ export function codingNotice(
   if (t.status === 'completed' && r) {
     lines.push(where);
     lines.push(clip(r.report?.summary ?? r.text ?? 'Claude finished without a summary.', 700));
-    lines.push(describeChanges(r.diffStat));
-    lines.push(describeTests(checkTests(r)));
+    const outputs = r.outputs ?? [];
+    if (r.diffStat.files || !outputs.length) lines.push(describeChanges(r.diffStat));
+    if (outputs.length) {
+      lines.push(describeOutputs(outputs));
+      if (delivery?.sent) lines.push(`Sending ${delivery.sent === 1 ? 'it' : 'them'} to you now.`);
+      for (const f of delivery?.failed ?? [])
+        lines.push(`Could not send ${f.path}: ${clip(f.error, 160)}`);
+      if (!t.sendFiles) lines.push('Ask me to send the file and I will.');
+    }
+    if (r.diffStat.files || !outputs.length) lines.push(describeTests(checkTests(r)));
     const open = r.report?.remainingIssues ?? [];
     if (open.length) lines.push(`Still open: ${clip(open.join('; '), 300)}`);
     lines.push(usage);
     lines.push(
-      r.diffStat.files
+      r.diffStat.files && t.repo
         ? 'Next: look at the diff, ask for more changes, or open a pull request.'
         : 'Next: ask a follow-up, or give it something to change.',
     );

@@ -111,7 +111,7 @@ export async function resolveRepo(o: {
       check.reason === 'no_such_branch' ? 'branch_not_found' : 'repository_not_accessible',
       check.reason === 'no_such_branch'
         ? `branch "${base}" does not exist in ${repo}`
-        : `${repo} does not exist or the coding runner's GitHub token cannot read it`,
+        : `${repo} does not exist or the coding runner's GitHub token cannot read it (the owner can widen CODING_GITHUB_READ_TOKEN to include it)`,
     );
   return repo;
 }
