@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PrismaClient } from '@alfred/database';
+import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
 import {
   AccountService,
   ArtifactStore,
@@ -31,6 +32,7 @@ class FakeGmail {
   messages = new Map<string, RawMessage>();
   drafts = new Map<string, RawMessage>();
   failSend: 'none' | 'network' | 'refuse' = 'none';
+  failDelete = false;
   sends = 0;
   files = new Map<string, Buffer>();
   downloads = 0;
@@ -226,6 +228,11 @@ class FakeGmail {
       const sent = { ...msg, labelIds: ['SENT'] };
       this.messages.set(msg.id, sent);
       return json({ id: msg.id, threadId: msg.threadId, labelIds: ['SENT'] });
+    }
+    if (init?.method === 'DELETE' && (m = path.match(/^\/drafts\/(.+)$/))) {
+      if (this.failDelete) return json({ error: { message: 'Backend Error' } }, 500);
+      if (!this.drafts.delete(m[1]!)) return json({ error: { message: 'Not Found' } }, 404);
+      return new Response(null, { status: 204 });
     }
     if ((m = path.match(/^\/drafts\/(.+)$/))) {
       const msg = this.drafts.get(m[1]!);
@@ -628,5 +635,164 @@ dbDescribe('Gmail tools over MCP (fake Gmail)', () => {
     const expired = await call('gmail_get_attachments', { messageId: id });
     expect(expired.isError).toBe(true);
     expect(JSON.stringify(expired.data)).toMatch(/Google refused access/);
+  });
+
+  /** A run that asked the owner whether to send this draft and is waiting for the answer. */
+  const waitingApproval = async (draftId: string, contentHash: string, accountArg?: string) => {
+    const tasks = new TaskService(prisma);
+    const run = await new RunService(prisma, tasks).start({
+      message: 'send it',
+      origin: 'whatsapp',
+    });
+    await prisma.task.update({ where: { id: run.taskId }, data: { status: 'WAITING_APPROVAL' } });
+    await prisma.agentRun.update({
+      where: { id: run.runId },
+      data: { status: 'WAITING_APPROVAL' },
+    });
+    const approvals = new ApprovalService(prisma, tasks, { secret: SECRET });
+    const [a] = await approvals.createPending(run.runId, [
+      {
+        toolCallId: `c-${Math.random()}`,
+        tool: 'gmail_send_draft',
+        args: { draftId, contentHash, ...(accountArg ? { account: accountArg } : {}) },
+        actionHash: 'h',
+        reason: 'needs approval',
+      },
+    ]);
+    return {
+      approval: a!,
+      run,
+      status: async () =>
+        (await prisma.approval.findUniqueOrThrow({ where: { id: a!.id } })).status,
+      taskStatus: async () =>
+        (await prisma.task.findUniqueOrThrow({ where: { id: run.taskId } })).status,
+    };
+  };
+
+  it('asking for a change writes the new draft, deletes the old one and withdraws its pending question', async () => {
+    const old = await draft('Lunch');
+    const q = await waitingApproval(old.draftId, old.contentHash);
+    const r = await call('gmail_create_draft', {
+      to: ['bob@example.com'],
+      subject: 'Lunch',
+      body: 'Are you free on Friday? Signed, Adyaan',
+      replacesDraftId: old.draftId,
+    });
+    expect(r.isError).toBe(false);
+    const fresh = r.data as any;
+    expect(fresh.replaced).toEqual({ draftId: old.draftId, deleted: true, approvalsClosed: 1 });
+    // only the new version is left in Drafts
+    expect([...gmail.drafts.keys()]).toEqual([fresh.draftId]);
+    // the owner is never asked about the old one again, and its run ends quietly
+    expect(await q.status()).toBe('EXPIRED');
+    expect(await q.taskStatus()).toBe('CANCELLED');
+    // the old version can no longer be sent, the new one can
+    const oldArgs = { draftId: old.draftId, contentHash: old.contentHash };
+    expect((await call('gmail_send_draft', oldArgs, true)).isError).toBe(true);
+    expect(gmail.sends).toBe(0);
+    const sent = await call(
+      'gmail_send_draft',
+      { draftId: fresh.draftId, contentHash: fresh.contentHash },
+      true,
+    );
+    expect(sent.isError).toBe(false);
+    expect(gmail.sends).toBe(1);
+  });
+
+  it('the same works for a reply draft', async () => {
+    const id = gmail.inbox('bob@example.com', 'Report', 'Can you send it?');
+    const first = (await call('gmail_create_reply_draft', { messageId: id, body: 'Attached.' }))
+      .data as any;
+    const second = (
+      await call('gmail_create_reply_draft', {
+        messageId: id,
+        body: 'Attached, thanks.',
+        replacesDraftId: first.draftId,
+      })
+    ).data as any;
+    expect(second.replaced).toMatchObject({ draftId: first.draftId, deleted: true });
+    expect([...gmail.drafts.keys()]).toEqual([second.draftId]);
+  });
+
+  it('only a draft Alfred wrote can be replaced; nothing is written or deleted otherwise', async () => {
+    const mine = await draft('Mine');
+    // the owner's own draft, which Alfred never wrote
+    gmail.drafts.set('theirs', gmail.drafts.get(mine.draftId)!);
+    const before = gmail.drafts.size;
+    const r = await call('gmail_create_draft', {
+      to: ['bob@example.com'],
+      subject: 'X',
+      body: 'x',
+      replacesDraftId: 'theirs',
+    });
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.data)).toMatch(/not a draft Alfred wrote/);
+    expect(gmail.drafts.size).toBe(before);
+    const del = await call('gmail_delete_draft', { draftId: 'theirs' });
+    expect(del.isError).toBe(true);
+    expect(gmail.drafts.has('theirs')).toBe(true);
+  });
+
+  it('a draft that is scheduled to send is not replaced or deleted until the schedule is cancelled', async () => {
+    const d = await draft();
+    const sendAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    const s = (
+      await call(
+        'gmail_schedule_draft',
+        { draftId: d.draftId, contentHash: d.contentHash, sendAt },
+        true,
+      )
+    ).data as any;
+    const before = gmail.drafts.size;
+    for (const r of [
+      await call('gmail_create_draft', {
+        to: ['bob@example.com'],
+        subject: 'X',
+        body: 'x',
+        replacesDraftId: d.draftId,
+      }),
+      await call('gmail_delete_draft', { draftId: d.draftId }),
+    ]) {
+      expect(r.isError).toBe(true);
+      expect(JSON.stringify(r.data)).toMatch(/scheduled to be sent/);
+    }
+    expect(gmail.drafts.size).toBe(before);
+    await call('gmail_cancel_scheduled', { scheduledId: s.scheduledId });
+    expect((await call('gmail_delete_draft', { draftId: d.draftId })).data).toMatchObject({
+      deleted: true,
+    });
+    expect(gmail.drafts.size).toBe(before - 1);
+  });
+
+  it('deleting a draft withdraws its question even when Gmail refuses, and says so', async () => {
+    const d = await draft();
+    const q = await waitingApproval(d.draftId, d.contentHash);
+    gmail.failDelete = true;
+    const r = (await call('gmail_delete_draft', { draftId: d.draftId })).data as any;
+    expect(r).toMatchObject({ deleted: false, approvalsClosed: 1 });
+    expect(gmail.drafts.has(d.draftId)).toBe(true);
+    expect(await q.status()).toBe('EXPIRED');
+    // an already-sent or already-deleted draft counts as gone
+    gmail.failDelete = false;
+    gmail.drafts.delete(d.draftId);
+    expect((await call('gmail_delete_draft', { draftId: d.draftId })).data).toMatchObject({
+      deleted: true,
+    });
+  });
+
+  it('asking to send the same draft again replaces the earlier question, whichever way the account was spelled', async () => {
+    const d = await draft();
+    const first = await waitingApproval(d.draftId, d.contentHash);
+    const second = await waitingApproval(d.draftId, d.contentHash, ME);
+    expect(await first.status()).toBe('EXPIRED');
+    expect(await first.taskStatus()).toBe('CANCELLED');
+    expect(await second.status()).toBe('PENDING');
+    expect(await second.taskStatus()).toBe('WAITING_APPROVAL');
+    expect(await prisma.approval.count({ where: { status: 'PENDING' } })).toBe(1);
+    // another draft's question is untouched
+    const other = await draft('Other');
+    const o = await waitingApproval(other.draftId, other.contentHash);
+    expect(await second.status()).toBe('PENDING');
+    expect(await o.status()).toBe('PENDING');
   });
 });

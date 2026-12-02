@@ -28,6 +28,7 @@ import {
   type RawMessage,
 } from '@alfred/integrations/google';
 import type { Logger } from '@alfred/observability';
+import { retireApprovals, TaskService } from '@alfred/task-engine';
 import { formatLocal } from '@alfred/toolkit';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
 
@@ -144,6 +145,15 @@ const MetaOut = z.object({
   bulk: z.boolean().describe('Sent to a mailing list (has an unsubscribe header)'),
 });
 
+const Replaced = z
+  .object({
+    draftId: z.string(),
+    deleted: z.boolean().describe('false: Gmail would not delete it (it may still be in Drafts)'),
+    approvalsClosed: z.number().describe('pending send approvals for it that were withdrawn'),
+  })
+  .nullable()
+  .describe('the earlier draft this one replaced, null when none');
+
 const DraftOut = z.object({
   account: z.string(),
   draftId: z.string(),
@@ -221,6 +231,7 @@ const account = z
 
 export function registerGmailTools(server: McpServer, deps: ServerDeps, d: GmailToolDeps): void {
   const tz = d.timezone;
+  const tasks = new TaskService(d.prisma);
 
   defineTool(server, deps, {
     name: 'integration_list_accounts',
@@ -515,11 +526,59 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
     });
   };
 
-  /** Create, then read back: the hash is computed from the draft as Gmail stored it, like at send time. */
+  /**
+   * Whether Alfred may replace or delete this draft: only one it wrote itself, and not while a scheduled email is
+   * waiting to send it (that send would fail at its time; cancel the schedule first).
+   */
+  const assertReplaceable = async (a: IntegrationAccount, draftId: string) => {
+    const mine = await d.prisma.alfredDraft.findUnique({
+      where: { accountId_draftId: { accountId: a.id, draftId } },
+    });
+    if (!mine)
+      throw new ToolInputError(
+        `${draftId} is not a draft Alfred wrote, so nothing was replaced or deleted`,
+      );
+    const scheduled = await d.prisma.scheduledEmail.findFirst({
+      where: { accountId: a.id, draftId, status: { in: ['PENDING', 'SENDING'] } },
+    });
+    if (scheduled)
+      throw new ToolInputError(
+        `that draft is scheduled to be sent (scheduledId ${scheduled.id}); cancel the schedule first (gmail_cancel_scheduled), then ask again. Nothing was changed`,
+      );
+  };
+
+  /** Delete the draft in Gmail and withdraw every pending question about sending it. A draft already gone is fine. */
+  const retireDraft = async (a: IntegrationAccount, draftId: string, reason: string) => {
+    let deleted = true;
+    try {
+      await d.gmail(a.id).deleteDraft(draftId);
+    } catch (e) {
+      if (!(e instanceof GmailApiError && e.status === 404)) deleted = false;
+    }
+    if (deleted) await d.prisma.alfredDraft.deleteMany({ where: { accountId: a.id, draftId } });
+    // Even when Gmail refused: the owner must not be asked to send a draft that was meant to be superseded.
+    const approvalsClosed = await retireApprovals(
+      d.prisma,
+      tasks,
+      {
+        tool: { in: ['gmail_send_draft', 'gmail_schedule_draft'] },
+        args: { path: ['draftId'], equals: draftId },
+      },
+      reason,
+    );
+    return { draftId, deleted, approvalsClosed };
+  };
+
+  /**
+   * Create, then read back: the hash is computed from the draft as Gmail stored it, like at send time. With
+   * `replaces`, the earlier draft goes only after the new one exists, so a failure never leaves the owner with none.
+   */
   const createDraft = async (
     a: IntegrationAccount,
     m: Parameters<typeof buildRaw>[0],
-  ): Promise<z.infer<typeof DraftOut>> => {
+    replaces?: string,
+  ): Promise<z.infer<typeof DraftOut> & { replaced: z.infer<typeof Replaced> }> => {
+    if (replaces) await assertReplaceable(a, replaces);
     let raw: string;
     try {
       raw = buildRaw(m);
@@ -531,8 +590,23 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       api.createDraft(raw, m.threadId ?? undefined, { upload: Boolean(m.files?.length) }),
       'no such thread',
     );
-    return draftView(a.label, await api.getDraft(made.id));
+    await d.prisma.alfredDraft.create({ data: { accountId: a.id, draftId: made.id } });
+    const view = draftView(a.label, await api.getDraft(made.id));
+    return {
+      ...view,
+      replaced: replaces
+        ? await retireDraft(a, replaces, 'the draft was replaced by a new version')
+        : null,
+    };
   };
+  const replacesDraftId = z
+    .string()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      "when the owner asks to CHANGE a draft you already wrote, pass that draft's draftId: the new one is written and the old one is deleted (and its pending send question withdrawn). Never leave the old draft behind",
+    );
   const attachmentIds = z
     .array(z.string().uuid())
     .max(10)
@@ -552,11 +626,12 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       subject: z.string().max(300),
       body: z.string().min(1).max(50_000),
       attachmentIds,
+      replacesDraftId,
     }),
-    output: DraftOut,
-    handler: async ({ account: label, attachmentIds: ids, ...m }) => {
+    output: DraftOut.extend({ replaced: Replaced }),
+    handler: async ({ account: label, attachmentIds: ids, replacesDraftId: replaces, ...m }) => {
       const a = await accountFor(d, label, 'gmail_compose');
-      return createDraft(a, { ...m, files: await loadFiles(ids) });
+      return createDraft(a, { ...m, files: await loadFiles(ids) }, replaces);
     },
   });
 
@@ -569,9 +644,17 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
       body: z.string().min(1).max(50_000),
       replyAll: z.boolean().default(false),
       attachmentIds,
+      replacesDraftId,
     }),
-    output: DraftOut,
-    handler: async ({ account: label, messageId, body, replyAll, attachmentIds: ids }) => {
+    output: DraftOut.extend({ replaced: Replaced }),
+    handler: async ({
+      account: label,
+      messageId,
+      body,
+      replyAll,
+      attachmentIds: ids,
+      replacesDraftId: replaces,
+    }) => {
       const a = await accountFor(d, label, 'gmail_compose');
       const files = await loadFiles(ids);
       const m = await gmailCall(
@@ -587,17 +670,39 @@ export function registerGmailTools(server: McpServer, deps: ServerDeps, d: Gmail
         ? [...x.to, ...x.cc].map((p) => p.address).filter((p) => p !== me && !to.includes(p))
         : [];
       const subject = /^re:/i.test(x.subject) ? x.subject : `Re: ${x.subject}`;
-      return createDraft(a, {
-        to,
-        cc,
-        bcc: [],
-        subject: subject.slice(0, 300),
-        body,
-        threadId: x.threadId,
-        inReplyTo: x.messageIdHeader,
-        references: [x.references, x.messageIdHeader].filter(Boolean).join(' ') || null,
-        files,
-      });
+      return createDraft(
+        a,
+        {
+          to,
+          cc,
+          bcc: [],
+          subject: subject.slice(0, 300),
+          body,
+          threadId: x.threadId,
+          inReplyTo: x.messageIdHeader,
+          references: [x.references, x.messageIdHeader].filter(Boolean).join(' ') || null,
+          files,
+        },
+        replaces,
+      );
+    },
+  });
+
+  defineTool(server, deps, {
+    name: 'gmail_delete_draft',
+    title: 'Delete a draft',
+    input: z.object({ account, draftId: z.string().min(1).max(100) }),
+    output: z.object({
+      account: z.string(),
+      draftId: z.string(),
+      deleted: z.boolean().describe('false: Gmail would not delete it (it may still be in Drafts)'),
+      approvalsClosed: z.number().describe('pending send approvals for it that were withdrawn'),
+    }),
+    handler: async ({ account: label, draftId }) => {
+      const a = await accountFor(d, label, 'gmail_compose');
+      await assertReplaceable(a, draftId);
+      const r = await retireDraft(a, draftId, 'the draft was deleted');
+      return { account: a.label, ...r };
     },
   });
 

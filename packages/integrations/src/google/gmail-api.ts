@@ -32,7 +32,7 @@ export class GmailApi {
   ) {}
 
   private async call<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     body?: unknown,
     upload?: { contentType: string; data: Buffer },
@@ -65,7 +65,9 @@ export class GmailApi {
         `Gmail API ${res.status}${typeof msg === 'string' ? `: ${msg.slice(0, 200)}` : ''}`,
       );
     }
-    return (await res.json()) as T;
+    // DELETE answers with an empty body
+    const text = await res.text();
+    return (text ? JSON.parse(text) : undefined) as T;
   }
 
   async listMessageIds(q: string, max: number): Promise<string[]> {
@@ -132,6 +134,11 @@ export class GmailApi {
 
   getDraft(id: string): Promise<{ id: string; message: RawMessage }> {
     return this.call('GET', `/drafts/${encodeURIComponent(id)}?format=full`);
+  }
+
+  /** Removes a draft (Gmail answers 404 when it is already gone or was sent). */
+  deleteDraft(id: string): Promise<void> {
+    return this.call('DELETE', `/drafts/${encodeURIComponent(id)}`);
   }
 
   sendDraft(id: string): Promise<{ id: string; threadId: string; labelIds?: string[] }> {

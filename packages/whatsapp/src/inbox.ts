@@ -14,7 +14,7 @@ import {
   type ApprovalService,
   type RunService,
 } from '@alfred/task-engine';
-import { describeApproval } from './approval-text.js';
+import { briefApproval } from './approval-text.js';
 import { authorize, canonicalId, type AuthConfig } from './identity.js';
 import { matchApprovalIntent, type Scope } from './intent.js';
 import { extractDocument } from './media/extract.js';
@@ -414,14 +414,14 @@ export class Inbox {
     } else if (scope.kind === 'index') {
       const t = scope.n === -1 ? pending.at(-1) : pending[scope.n - 1];
       if (!t) {
-        await reply(this.askWhich(pending, now));
+        await reply(this.askWhich(pending));
         return true;
       }
       targets = [t];
     } else if (pending.length === 1) {
       targets = pending;
     } else {
-      await reply(this.askWhich(pending, now));
+      await reply(this.askWhich(pending));
       return true;
     }
 
@@ -454,19 +454,18 @@ export class Inbox {
   }
 
   private askWhich(
-    pending: Array<{ tool: string; account: string; args: unknown; expiresAt: Date }>,
-    now: Date,
+    pending: Array<{
+      tool: string;
+      account: string;
+      args: unknown;
+      preview: unknown;
+      expiresAt: Date;
+    }>,
   ) {
     return [
       `I've got ${pending.length} things waiting on you. Which one?`,
-      ...pending.map(
-        (p, i) =>
-          `${i + 1}. ${describeApproval({ ...p, preview: undefined }, now)
-            .split('\n')
-            .slice(0, 3)
-            .join(' · ')}`,
-      ),
-      'Just say something like "yes 1", "no 2" or "yes to all".',
+      ...pending.map((p, i) => `${i + 1}. ${briefApproval(p)}`),
+      'Answer with the number, like "yes 1", "no 2" or "yes to all". ("the first one" on its own is not an answer.)',
     ].join('\n');
   }
 
