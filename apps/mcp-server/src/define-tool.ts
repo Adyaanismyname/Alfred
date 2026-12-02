@@ -35,12 +35,20 @@ export interface ToolDefinition<I extends z.ZodObject, O extends z.ZodObject> {
   ) => Promise<z.infer<O>>;
 }
 
-/** Throw from a handler for a caller mistake; the message is returned verbatim, so keep it non-sensitive. */
-export class ToolInputError extends Error {}
+/** Throw from a handler for a caller mistake; message and details are returned verbatim, so keep them non-sensitive. */
+export class ToolInputError extends Error {
+  constructor(
+    message: string,
+    readonly code = 'invalid_request',
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+  }
+}
 
-const fail = (code: string, message: string) => ({
+const fail = (code: string, message: string, details: Record<string, unknown> = {}) => ({
   isError: true as const,
-  content: [{ type: 'text' as const, text: JSON.stringify({ error: code, message }) }],
+  content: [{ type: 'text' as const, text: JSON.stringify({ error: code, message, ...details }) }],
 });
 
 /**
@@ -107,7 +115,7 @@ export function defineTool<I extends z.ZodObject, O extends z.ZodObject>(
           );
         return { structuredContent: out, content: [{ type: 'text' as const, text }] };
       } catch (e) {
-        if (e instanceof ToolInputError) return fail('invalid_request', e.message);
+        if (e instanceof ToolInputError) return fail(e.code, e.message, e.details);
         log.error({ err: e instanceof Error ? e.message : 'unknown' }, 'tool handler failed');
         return fail('internal_error', 'the tool failed');
       }

@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   cloudflareConfig,
+  entrimConfig,
   LlmError,
   OpenAiCompatibleProvider,
   type LlmMessage,
@@ -18,6 +19,7 @@ import { GroqProvider } from '@alfred/llm-provider/groq';
  *   EVAL_GROQ_MODEL + GROQ_API_KEY
  *   CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN + CLOUDFLARE_MODEL_CHAT
  *   CLOUDFLARE_NEURONS_PER_M_INPUT_TOKENS / ..._OUTPUT_TOKENS (optional: neuron estimate)
+ *   ENTRIM_API_KEY + ENTRIM_MODEL (optional: ENTRIM_BASE_URL)
  *   EVAL_REPS (default 1), EVAL_OUT (report file)
  *   pnpm eval:providers
  */
@@ -53,6 +55,20 @@ function providers(): Record<string, LlmProvider> {
         responseFormat: true,
         streamUsage: true,
       },
+    });
+  }
+  if (env.ENTRIM_API_KEY && env.ENTRIM_MODEL) {
+    const base = entrimConfig({
+      baseUrl: env.ENTRIM_BASE_URL || 'https://api.entrim.ai/v1',
+      apiKey: env.ENTRIM_API_KEY,
+      model: env.ENTRIM_MODEL,
+      pricing: zero,
+    });
+    out.entrim = new OpenAiCompatibleProvider(base);
+    // the one parameter we leave out in production
+    out['entrim-probe'] = new OpenAiCompatibleProvider({
+      ...base,
+      supports: { ...base.supports, parallelToolCalls: true },
     });
   }
   return out;
@@ -223,12 +239,14 @@ describe.skipIf(!env.EVAL_PROVIDERS)('live provider compatibility', () => {
         expect(text.length).toBeGreaterThan(0);
       });
     }
-    const [a, b] = [all.groq, all.cloudflare];
-    if (a && b) {
-      await run('groq → cloudflare', 'hand-over mid-run', (log) =>
+    const a = all.groq;
+    for (const other of ['cloudflare', 'entrim']) {
+      const b = all[other];
+      if (!a || !b) continue;
+      await run(`groq → ${other}`, 'hand-over mid-run', (log) =>
         lookup((i) => (i === 0 ? a : b), log),
       );
-      await run('cloudflare → groq', 'hand-over mid-run', (log) =>
+      await run(`${other} → groq`, 'hand-over mid-run', (log) =>
         lookup((i) => (i === 0 ? b : a), log),
       );
     }

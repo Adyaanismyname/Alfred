@@ -318,6 +318,23 @@ export const cloudflareEnv = z.object({
   /** Neurons Alfred may spend per UTC day: below the free 10,000 to leave room for estimation error. */
   CLOUDFLARE_DAILY_NEURON_BUDGET: z.coerce.number().int().min(0).default(9000),
   CLOUDFLARE_REQUEST_TIMEOUT_MS: num(60_000),
+  /** Voice notes (whatsapp-gateway): a Whisper model taking `{ audio: base64 }`. Set = used instead of Groq's. */
+  CLOUDFLARE_STT_MODEL: z.string().min(1).optional(),
+});
+
+/** Entrim (docs/PROVIDERS.md): paid per token, off unless enabled, consented to and LLM_FREE_ONLY=false. */
+export const entrimEnv = z.object({
+  ENTRIM_ENABLED: bool.default(false),
+  /** Consent to send chat history, memory, mail and LMS data to Entrim. Without it Entrim is not used. */
+  ENTRIM_ALLOW_PRIVATE_DATA: bool.default(false),
+  ENTRIM_API_KEY: z.string().min(1).optional(),
+  /** No default on purpose, like every model and price here. */
+  ENTRIM_MODEL: z.string().min(1).optional(),
+  ENTRIM_PRICE_INPUT_PER_MTOK: z.coerce.number().min(0).optional(),
+  ENTRIM_PRICE_OUTPUT_PER_MTOK: z.coerce.number().min(0).optional(),
+  ENTRIM_BASE_URL: z.url().default('https://api.entrim.ai/v1'),
+  ENTRIM_REQUEST_TIMEOUT_MS: num(60_000),
+  ENTRIM_EXPECTED_LATENCY_MS: num(3000),
 });
 
 export const apiEnv = z.object({

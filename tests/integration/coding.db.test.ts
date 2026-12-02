@@ -3,15 +3,31 @@ import { mkdtempSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgresNonceStore, type PrismaClient } from '@alfred/database';
-import { NotificationService } from '@alfred/integrations';
+import { NotificationDispatcher, NotificationService } from '@alfred/integrations';
 import { GitHubRepos, HttpCodingRunner } from '@alfred/integrations/coding';
 import { McpToolClient } from '@alfred/mcp-client';
 import { createLogger } from '@alfred/observability';
-import { accountFor, defaultRegistry, issueGrant } from '@alfred/permissions';
-import { CODING_TASK, TaskRunner, TaskService } from '@alfred/task-engine';
-import { describeApproval } from '@alfred/whatsapp';
+import {
+  accountFor,
+  DefaultPermissionEngine,
+  defaultRegistry,
+  issueGrant,
+} from '@alfred/permissions';
+import {
+  AGENT_RUN_TASK,
+  ApprovalService,
+  CODING_TASK,
+  createAgentRunHandler,
+  RunService,
+  TaskRunner,
+  TaskService,
+} from '@alfred/task-engine';
+import { describeApproval, FakeTransport, WhatsAppChannel } from '@alfred/whatsapp';
+import { AgentLimits } from '@alfred/contracts';
+import { ScriptedProvider } from '@alfred/llm-provider/testing';
+import { ConversationService, MemoryService } from '@alfred/memory';
 import { createCodingHandler } from '../../apps/agent-worker/src/coding.js';
 import { createCodingRunnerServer } from '../../apps/coding-runner/src/server.js';
 import { Workspaces } from '../../apps/coding-runner/src/workspace.js';
@@ -134,6 +150,18 @@ dbDescribe(
     let client: McpToolClient;
     let worker: TaskRunner;
     const allowed = ['me/demo'];
+    const repo = (name: string, description: string) => ({
+      repo: name,
+      private: true,
+      defaultBranch: 'main',
+      description,
+      pushedAt: null,
+    });
+    const VISIBLE = [repo('me/demo', 'demo app'), repo('me/portfolio', 'my website')];
+    /** What the runner's token can see; a test may change it, null = GitHub refuses the list. */
+    let visible: typeof VISIBLE | null = VISIBLE;
+    /** Repositories the remote refuses to clone. */
+    const gone = ['your/repo', 'me/locked'];
 
     const call = (
       name: string,
@@ -179,7 +207,11 @@ dbDescribe(
       const root = mkdtempSync(join(tmpdir(), 'coding-e2e-'));
       runnerServer = createCodingRunnerServer({
         token: RUNNER_TOKEN,
-        workspaces: new Workspaces({ root, remote: () => origin.bare, maxDiskMb: 100_000 }),
+        workspaces: new Workspaces({
+          root,
+          remote: (r) => (gone.includes(r) ? join(root, 'no-such-repository') : origin.bare),
+          maxDiskMb: 100_000,
+        }),
         // each test sets `turns`; the runner reads them through this indirection
         query: ((p: never) => scriptedQuery(turns.splice(0, 1), seen)(p)) as never,
         claudeEnv: { PATH: process.env.PATH },
@@ -187,22 +219,10 @@ dbDescribe(
         concurrency: 1,
         workspaceDays: 7,
         log,
-        listRepos: async () => [
-          {
-            repo: 'me/demo',
-            private: false,
-            defaultBranch: 'main',
-            description: 'demo app',
-            pushedAt: null,
-          },
-          {
-            repo: 'me/portfolio',
-            private: true,
-            defaultBranch: 'main',
-            description: 'my website',
-            pushedAt: null,
-          },
-        ],
+        listRepos: async () => {
+          if (!visible) throw new Error('GitHub refused the repository list (502)');
+          return visible;
+        },
       });
       await new Promise<void>((r) => runnerServer.listen(0, '127.0.0.1', () => r()));
       const runner = new HttpCodingRunner(
@@ -262,6 +282,7 @@ dbDescribe(
       await resetDb(prisma);
       turns = [];
       seen = [];
+      visible = VISIBLE;
     });
 
     it('start → background turn → owner notified with checked test results → status, diff → approved pull request', async () => {
@@ -508,6 +529,204 @@ dbDescribe(
       expect((await call('coding_status', {})).data).toMatchObject({
         repos: [{ repo: 'me/demo' }],
         reposNote: 'only these repositories are allowed (CODING_REPOS)',
+      });
+    });
+
+    /** A run whose owner message is `message`: tool calls keyed to it can be traced back to what was said. */
+    const ownerSaid = async (message: string) =>
+      new RunService(prisma, tasks).start({ message, origin: 'whatsapp' });
+    const startOn = (name: string, o: { key?: string; base?: string } = {}) =>
+      call(
+        'coding_start',
+        { repo: name, instructions: 'x', ...(o.base ? { base: o.base } : {}) },
+        { key: o.key },
+      );
+
+    describe('which repository a task may start on (no CODING_REPOS)', () => {
+      beforeEach(() => void (allowed.length = 0));
+      afterEach(() => void allowed.splice(0, allowed.length, 'me/demo'));
+
+      /** Refused with a reason the model can act on, and nothing was queued. */
+      const refused = async (name: string, error: string, o: { base?: string } = {}) => {
+        const r = await startOn(name, o);
+        expect(r).toMatchObject({ isError: true, data: { error } });
+        expect(await prisma.codingTask.count()).toBe(0);
+        expect(await prisma.task.count({ where: { type: CODING_TASK } })).toBe(0);
+        return r.data;
+      };
+
+      it.each([
+        ['portfolio', 'me/portfolio'],
+        ['Portfolio', 'me/portfolio'],
+        ['ME/Demo', 'me/demo'],
+        ['https://github.com/me/demo.git', 'me/demo'],
+      ])('resolves "%s" to %s', async (said, full) => {
+        const r = await startOn(said);
+        expect(r).toMatchObject({ isError: false, data: { repo: full, status: 'queued' } });
+        expect((await row(r.data.taskId as string)).repo).toBe(full);
+      });
+
+      it('finds a name inside a longer one only as a whole word', async () => {
+        visible = [repo('me/AquaPulse', ''), repo('me/rapid', '')];
+        expect((await startOn('aqua pulse')).data.repo).toBe('me/AquaPulse');
+        expect((await startOn('pulse')).data.repo).toBe('me/AquaPulse');
+        expect((await startOn('api')).data.error).toBe('repository_not_found');
+      });
+
+      it('asks which one when a name matches several', async () => {
+        visible = [...VISIBLE, repo('org/portfolio', '')];
+        expect((await refused('portfolio', 'repository_ambiguous')).candidates).toEqual([
+          'me/portfolio',
+          'org/portfolio',
+        ]);
+        // the full name is not ambiguous
+        expect((await startOn('org/portfolio')).data.repo).toBe('org/portfolio');
+      });
+
+      it('refuses names nothing matches, offering what the description suggests', async () => {
+        expect((await refused('zebra', 'repository_not_found')).candidates).toEqual([]);
+        await refused('not/a/repository', 'repository_not_found');
+        expect((await refused('website', 'repository_not_found')).candidates).toEqual([
+          'me/portfolio',
+        ]);
+      });
+
+      it('refuses a full name that is made up, or that only the model knows', async () => {
+        await refused('your/repo', 'repository_not_confirmed');
+        const s = await ownerSaid('have claude look at your/repo');
+        // even named by the owner it has to exist
+        const r = await startOn('your/repo', { key: `${s.runId}:c1` });
+        expect(r.data.error).toBe('repository_not_accessible');
+        expect((await refused('them/demo', 'repository_not_confirmed')).candidates).toEqual([
+          'me/demo',
+        ]);
+      });
+
+      it('works on someone else’s repository that the owner named in full', async () => {
+        const other = await ownerSaid('review them/public-fork');
+        expect((await startOn('them/public', { key: `${other.runId}:c1` })).data.error).toBe(
+          'repository_not_confirmed',
+        );
+        const s = await ownerSaid('review https://github.com/Them/Public please');
+        expect(await startOn('them/public', { key: `${s.runId}:c2` })).toMatchObject({
+          isError: false,
+          data: { repo: 'them/public' },
+        });
+      });
+
+      it('refuses what cannot be cloned, a missing branch, and what cannot be checked', async () => {
+        visible = [...VISIBLE, repo('me/locked', '')];
+        await refused('locked', 'repository_not_accessible');
+        await refused('demo', 'branch_not_found', { base: 'no-such-branch' });
+        expect((await startOn('demo', { base: 'main' })).isError).toBe(false);
+        await resetDb(prisma);
+        visible = null;
+        await refused('demo', 'repository_unverified');
+      });
+    });
+
+    it('with CODING_REPOS only that list is resolved from', async () => {
+      expect((await startOn('demo')).data.repo).toBe('me/demo');
+      expect((await startOn('portfolio')).data.error).toBe('repository_not_found');
+      const s = await ownerSaid('use me/portfolio');
+      expect((await startOn('me/portfolio', { key: `${s.runId}:c1` })).data.error).toBe(
+        'repository_not_allowed',
+      );
+    });
+
+    describe('a task that ends before the reply announcing it', () => {
+      const OWNER = '923001234567';
+      const sent = async () =>
+        (await prisma.channelOutbound.findMany({ orderBy: { createdAt: 'asc' } })).map(
+          (m) => m.kind,
+        );
+
+      /** One chat run that delegates; the coding turn ends and notices are dispatched before the model replies. */
+      async function delegate(turn: ScriptedTurn) {
+        turns = [turn];
+        const runs = new RunService(prisma, tasks);
+        const channel = new WhatsAppChannel(
+          {
+            prisma,
+            transport: new FakeTransport(),
+            runs,
+            approvals: new ApprovalService(prisma, tasks, { secret: SECRET }),
+          },
+          { owner: `+${OWNER}`, quietMs: 0 },
+          OWNER,
+        );
+        const dispatcher = new NotificationDispatcher(prisma, [channel.notificationChannel()]);
+        const handler = createAgentRunHandler({
+          prisma,
+          llm: new ScriptedProvider([
+            {
+              toolCalls: [
+                { id: 'c1', name: 'coding_start', arguments: { repo: 'demo', instructions: 'x' } },
+              ],
+            },
+            { text: 'Queued, I will tell you when Claude is done.' },
+          ]),
+          tools: {
+            listTools: () => client.listTools(),
+            callTool: async (r) => {
+              const out = await client.callTool(r);
+              const t = await prisma.codingTask.findFirstOrThrow();
+              await work(t.id);
+              await dispatcher.tick();
+              return out;
+            },
+          },
+          permissions: new DefaultPermissionEngine(defaultRegistry, SECRET),
+          registry: defaultRegistry,
+          limits: AgentLimits.parse({}),
+          approvals: new ApprovalService(prisma, tasks, { secret: SECRET }),
+          conversations: new ConversationService(prisma),
+          memories: new MemoryService(prisma),
+          timezone: 'Asia/Karachi',
+          log,
+        });
+        const s = await runs.start({ message: 'have claude check demo', origin: 'whatsapp' });
+        await new TaskRunner(
+          prisma,
+          tasks,
+          { [AGENT_RUN_TASK]: handler },
+          { workerId: 'a' },
+        ).process(s.taskId);
+        return { channel, dispatcher };
+      }
+
+      it.each([
+        ['fails', { isError: true, assistantError: 'authentication_failed' }, 'failed'],
+        ['finishes', { report: report('All good.') }, 'completed'],
+      ] as const)('%s: the reply is sent first', async (_, turn, status) => {
+        const { channel, dispatcher } = await delegate(turn as ScriptedTurn);
+        expect((await prisma.codingTask.findFirstOrThrow()).status).toBe(status);
+        // the run is over but its reply is not queued yet: still waiting, and not spinning
+        await dispatcher.tick();
+        expect(await sent()).toEqual([]);
+        expect((await dispatcher.nextDueAt())!.getTime()).toBeGreaterThan(Date.now() + 60_000);
+        await channel.settler.tick();
+        await dispatcher.tick();
+        expect(await sent()).toEqual(['reply', 'notification']);
+      });
+
+      it('holds only coding notices, and not for ever', async () => {
+        const { dispatcher } = await delegate({ report: report('All good.') });
+        await new NotificationService(prisma).notify({
+          kind: 'reminder',
+          dedupeKey: 'r1',
+          title: 'Reminder',
+          body: 'water the plants',
+          urgent: true,
+        });
+        await dispatcher.tick();
+        expect(await sent()).toEqual(['notification']);
+        await prisma.notification.updateMany({
+          where: { kind: 'coding' },
+          data: { createdAt: new Date(Date.now() - 16 * 60_000) },
+        });
+        await dispatcher.tick();
+        expect(await sent()).toEqual(['notification', 'notification']);
       });
     });
 

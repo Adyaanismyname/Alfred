@@ -17,6 +17,16 @@ export interface GroqMediaOptions {
 
 export class MediaError extends Error {}
 
+/** What the WhatsApp channel needs from a speech and vision backend. */
+export interface Media {
+  readonly canTranscribe: boolean;
+  readonly canSpeak: boolean;
+  readonly canSee: boolean;
+  transcribe(audio: Uint8Array, mimetype: string, filename?: string): Promise<string>;
+  synthesize(text: string): Promise<Uint8Array>;
+  describeImage(image: Uint8Array, mimetype: string): Promise<string>;
+}
+
 const AUDIO_EXT = /\.(flac|mp3|mp4|mpeg|mpga|m4a|ogg|opus|wav|webm)$/i;
 const EXT_BY_MIME: Record<string, string> = {
   'audio/ogg': 'ogg',
@@ -38,7 +48,7 @@ export function audioFilename(filename: string, mimetype: string): string {
   return `${filename.replace(/\.[^./]+$/, '')}.${ext}`;
 }
 
-export class GroqMedia {
+export class GroqMedia implements Media {
   private readonly base: string;
   private readonly f: typeof fetch;
   constructor(private readonly o: GroqMediaOptions) {

@@ -140,6 +140,24 @@ export function createCodingRunnerServer(o: CodingRunnerOptions): Server {
       );
       return;
     }
+    const url = new URL(req.url ?? '/', 'http://runner');
+    if (req.method === 'GET' && url.pathname === '/v1/check') {
+      const repo = url.searchParams.get('repo') ?? '';
+      const base = url.searchParams.get('base') ?? undefined;
+      if (!REPO_RE.test(repo) || (base && !/^[\w./-]{1,200}$/.test(base)))
+        return json(res, 400, { error: 'bad_request' });
+      o.workspaces.check(repo, base).then(
+        (c) => json(res, 200, c),
+        (e) => {
+          o.log.warn(
+            { err: e instanceof Error ? e.message : 'unknown' },
+            'repository check failed',
+          );
+          json(res, 502, { error: 'the repository host did not answer' });
+        },
+      );
+      return;
+    }
     const changes = /^\/v1\/tasks\/([0-9a-f-]{36})\/changes$/.exec(req.url ?? '');
     if (req.method === 'GET' && changes?.[1] && UUID.test(changes[1])) {
       o.workspaces.changes(changes[1]).then(

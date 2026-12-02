@@ -7,7 +7,7 @@ import {
 } from '@alfred/database';
 import type { Logger } from '@alfred/observability';
 import { splitMessage, toChatText } from './chunk.js';
-import type { GroqMedia } from './media/groq.js';
+import type { Media } from './media/groq.js';
 import type { Receipt, WhatsAppTransport } from './types.js';
 
 /** Ids of messages Alfred itself sent, so an echo of them is never mistaken for the owner writing. */
@@ -41,7 +41,7 @@ export interface OutboxDeps {
   /** Where the owner's chat is. */
   chatId: () => Promise<string>;
   sentIds: SentIds;
-  media?: GroqMedia;
+  media?: Media;
   log?: Logger;
   /** A message was given up on after repeated failures. */
   onGiveUp?: (row: ChannelOutbound) => void;

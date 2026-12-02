@@ -5,6 +5,7 @@ import {
   approvalEnv,
   baseEnv,
   cloudflareEnv,
+  entrimEnv,
   codingEnv,
   databaseEnv,
   groqEnv,
@@ -66,6 +67,7 @@ const env = parseEnv(
     .extend(groqEnv.shape)
     .extend(llmRoutingEnv.shape)
     .extend(cloudflareEnv.shape)
+    .extend(entrimEnv.shape)
     .extend(lmsScheduleEnv.shape)
     .extend({
       REDIS_URL: z.string().min(1),

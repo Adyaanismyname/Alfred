@@ -16,6 +16,62 @@ decides, and no message text is looked at.
 **Status:** built and tested with fakes, real Postgres and real Redis, and a simulated benchmark. **The routing has not
 been run against the real providers.**
 
+## Entrim (optional, paid)
+
+`openai/gpt-oss-120b` through [Entrim's OpenAI-compatible API](https://docs.entrim.ai/model-api/). Name `entrim` in
+`LLM_PROVIDER_PRIMARY` to use it first, or in the fallbacks. It is used only with `ENTRIM_ENABLED=true`,
+`ENTRIM_ALLOW_PRIVATE_DATA=true` and `LLM_FREE_ONLY=false`.
+
+- **Price** (their [pricing page](https://entrim.ai/pricing/), read 2026-12-01): $0.029 input, $0.01 cached input,
+  $0.13 output per million tokens. A call of 6,400 input and 250 output tokens is about $0.00022. Alfred's estimate
+  charges cached input at the full rate. Their free credits have conditions
+  ([terms](https://entrim.ai/terms-of-service/), section 7).
+- **Cap.** Alfred tracks no daily allowance for it: set a spending limit in the Entrim dashboard.
+- **Data** (their terms, section 9, last updated 2026-11-25): operator E3M d.o.o., Slovenia. Prompts and replies are
+  not logged or used for training, but the KV cache derived from them may sit on the server's disk for up to 7 days.
+  Zero Data Retention is available on written request. These are their statements, not checked.
+- **Availability.** On 2026-12-01 their public `/v1/models` list did **not** include `openai/gpt-oss-120b`, though
+  the pricing and model pages did. Check with your key before relying on it.
+- **Failures.** As for the others. An unavailable model, or an answer about credits or a spending limit, passes the
+  call to the next provider. The status Entrim uses for credits is not documented, so that handling is a guess.
+- **Check it** with your key, on invented data: `ENTRIM_API_KEY=... ENTRIM_MODEL=openai/gpt-oss-120b pnpm eval:providers`.
+  **Not yet run against the real endpoint.**
+
+```
+LLM_PROVIDER_PRIMARY=entrim
+LLM_PROVIDER_FALLBACKS=groq,cloudflare
+LLM_FREE_ONLY=false
+ENTRIM_ENABLED=true
+ENTRIM_ALLOW_PRIVATE_DATA=true
+ENTRIM_API_KEY=
+ENTRIM_MODEL=openai/gpt-oss-120b
+ENTRIM_PRICE_INPUT_PER_MTOK=0.029
+ENTRIM_PRICE_OUTPUT_PER_MTOK=0.13
+```
+
+`LLM_FREE_ONLY=false` also lifts the 10,000 limit on `CLOUDFLARE_DAILY_NEURON_BUDGET`: leave that at 9000.
+
+**Without Groq, on another Entrim model** (e.g. to spend the $10 free credits). The model is only a name in
+`ENTRIM_MODEL`; the one in Alfred's tests is GPT-OSS, so run `pnpm eval:providers` before trusting another. Entrim's
+model library (read 2026-12-02) tags tool calling for GLM 5.3 ($0.50 / $2.00 per 1M) and DeepSeek V4.1 Flash
+($0.20 / $0.60), not for GLM 5.3 Flash, Qwen 3.8 27B or Gemma 4 31B. Groq stays out of the chain by leaving it out of
+the two `LLM_PROVIDER_*` lists (`GROQ_API_KEY` and `GROQ_MODEL_*` must still be set; they are unused).
+
+```
+LLM_PROVIDER_PRIMARY=entrim
+LLM_PROVIDER_FALLBACKS=cloudflare
+ENTRIM_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017   # the id your key lists in GET /v1/models
+ENTRIM_PRICE_INPUT_PER_MTOK=0.20
+ENTRIM_PRICE_OUTPUT_PER_MTOK=0.60
+```
+
+**Voice notes through Cloudflare** instead of Groq: `CLOUDFLARE_STT_MODEL` (a Whisper model taking
+`{ audio: <base64> }`, e.g. `@cf/openai/whisper-large-v3-turbo`, about 47 neurons per audio minute) with
+`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ALLOW_PRIVATE_DATA=true` on the gateway. When set it
+replaces Groq's media entirely, so voice replies and image descriptions are off. Those neurons are not counted in
+`CLOUDFLARE_DAILY_NEURON_BUDGET`. Not run against the real endpoint; the original `@cf/openai/whisper` takes a byte
+array, not base64, and is not supported.
+
 ## How a call is routed
 
 1. **Estimate** each route's cost: the whole serialized request (system prompt, history, tool calls and results, tool
@@ -230,4 +286,4 @@ CLOUDFLARE_NEURONS_PER_M_OUTPUT_TOKENS=68182 pnpm eval:providers
 - Without reported usage (streaming, timeouts) the worst-case neuron reservation stays charged.
 - The neuron count is Alfred's estimate. Anything else using the same Cloudflare account is not in it; Cloudflare's
   own "allocation used" error stops Alfred for the day.
-- Voice transcription and images stay on Groq.
+- Voice transcription and images stay on Groq, unless `CLOUDFLARE_STT_MODEL` is set (voice only; see Entrim section).

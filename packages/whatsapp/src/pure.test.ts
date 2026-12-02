@@ -261,3 +261,36 @@ describe('toChatText', () => {
     expect(toChatText(plain)).toBe(plain);
   });
 });
+
+describe('Cloudflare speech-to-text', () => {
+  const make = (reply: Response, seen: { url?: string; body?: unknown } = {}) =>
+    import('./media/cloudflare.js').then(
+      ({ CloudflareMedia }) =>
+        new CloudflareMedia({
+          accountId: 'acc1',
+          apiToken: 'tok',
+          sttModel: '@cf/some/whisper',
+          fetch: (async (url: string, init: RequestInit) => {
+            seen.url = url;
+            seen.body = JSON.parse(String(init.body));
+            return reply;
+          }) as never,
+        }),
+    );
+
+  it('sends base64 audio to the configured model and reads the text from result', async () => {
+    const seen: { url?: string; body?: unknown } = {};
+    const m = await make(Response.json({ success: true, result: { text: ' hello there ' } }), seen);
+    expect(await m.transcribe(new Uint8Array([1, 2, 3]))).toBe('hello there');
+    expect(seen.url).toBe(
+      'https://api.cloudflare.com/client/v4/accounts/acc1/ai/run/@cf/some/whisper',
+    );
+    expect(seen.body).toEqual({ audio: 'AQID' });
+    expect(m.canSpeak || m.canSee).toBe(false);
+  });
+
+  it('fails without echoing the response body', async () => {
+    const m = await make(new Response('secret words', { status: 500 }));
+    await expect(m.transcribe(new Uint8Array([1]))).rejects.toThrow(/HTTP 500$/);
+  });
+});

@@ -4,7 +4,7 @@ import type { Logger } from '@alfred/observability';
 import type { ApprovalService, RunService } from '@alfred/task-engine';
 import { parseAllowlist } from './identity.js';
 import { Inbox, type InboxOptions } from './inbox.js';
-import type { GroqMedia } from './media/groq.js';
+import type { Media } from './media/groq.js';
 import { OwnerChat } from './owner-chat.js';
 import { Outbox, SentIds, type OutboxOptions } from './outbox.js';
 import { Settler } from './settle.js';
@@ -33,7 +33,7 @@ export interface ChannelDeps {
   transport: WhatsAppTransport;
   runs: RunService;
   approvals: ApprovalService;
-  media?: GroqMedia;
+  media?: Media;
   log?: Logger;
   /** Out-of-band alert (the WhatsApp link itself may be what is broken). */
   onAlert?: (message: string) => Promise<void>;

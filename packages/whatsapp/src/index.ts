@@ -9,6 +9,7 @@ export * from './inbox.js';
 export * from './settle.js';
 export * from './channel.js';
 export * from './media/groq.js';
+export * from './media/cloudflare.js';
 export * from './media/extract.js';
 export * from './transports/fake.js';
 export * from './transports/waha.js';

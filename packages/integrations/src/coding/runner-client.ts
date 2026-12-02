@@ -1,6 +1,7 @@
 import type {
   CodingChanges,
   CodingRepo,
+  CodingRepoCheck,
   CodingStreamEvent,
   CodingTurnRequest,
 } from '@alfred/contracts';
@@ -13,6 +14,8 @@ export interface CodingRunner {
   changes(taskId: string): Promise<CodingChanges>;
   /** Repositories the runner's read-only token can see (empty with a note when it has none). */
   repos(): Promise<{ repos: CodingRepo[]; note?: string }>;
+  /** Whether a clone would work. Throws when that cannot be found out. */
+  check(repo: string, base?: string): Promise<CodingRepoCheck>;
 }
 
 export class CodingRunnerError extends Error {
@@ -93,6 +96,17 @@ export class HttpCodingRunner implements CodingRunner {
     };
     if (!res.ok) throw new CodingRunnerError('refused', String(j.error ?? res.status));
     return { repos: j.repos ?? [], note: j.note };
+  }
+
+  async check(repo: string, base?: string): Promise<CodingRepoCheck> {
+    const q = new URLSearchParams({ repo, ...(base ? { base } : {}) });
+    const res = await fetch(`${this.url.replace(/\/$/, '')}/v1/check?${q}`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok)
+      throw new CodingRunnerError('refused', `the repository check failed (${res.status})`);
+    return (await res.json()) as CodingRepoCheck;
   }
 
   async changes(taskId: string): Promise<CodingChanges> {
