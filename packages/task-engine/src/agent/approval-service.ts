@@ -22,6 +22,54 @@ export class ApprovalExpiredError extends Error {
   }
 }
 
+/** Tools whose approval is about one Gmail draft (`args.draftId`): a newer request for the draft replaces older ones. */
+const DRAFT_TOOLS = ['gmail_send_draft', 'gmail_schedule_draft'];
+
+/**
+ * Close pending approvals the owner no longer needs to answer (their draft was replaced or deleted, or the same send
+ * was asked for again). They end EXPIRED, a run left with nothing to wait for is cancelled without a word, and a late
+ * "yes" quoting one is told it is no longer waiting. Returns how many were closed.
+ */
+export async function retireApprovals(
+  prisma: PrismaClient,
+  tasks: TaskService,
+  where: Prisma.ApprovalWhereInput,
+  reason: string,
+): Promise<number> {
+  const rows = await prisma.approval.findMany({
+    where: { ...where, status: 'PENDING' },
+    select: { id: true, runId: true, tool: true },
+  });
+  let closed = 0;
+  const runs = new Set<string>();
+  for (const r of rows) {
+    const u = await prisma.approval.updateMany({
+      where: { id: r.id, status: 'PENDING' },
+      data: { status: 'EXPIRED', decidedAt: new Date() },
+    });
+    if (u.count !== 1) continue;
+    closed++;
+    runs.add(r.runId);
+    const task = await prisma.task.findUnique({ where: { runId: r.runId }, select: { id: true } });
+    if (task)
+      await tasks.event(prisma, task.id, 'approval.superseded', {
+        approvalId: r.id,
+        tool: r.tool,
+        reason,
+      });
+  }
+  for (const runId of runs) {
+    if (await prisma.approval.count({ where: { runId, status: 'PENDING' } })) continue;
+    const task = await prisma.task.findUnique({ where: { runId }, select: { id: true } });
+    // only a run that is waiting on these approvals; one that is working keeps going
+    if (task)
+      await tasks.transition(task.id, ['WAITING_APPROVAL'], 'CANCELLED', {
+        finishedAt: new Date(),
+      });
+  }
+  return closed;
+}
+
 export interface ApprovalServiceOptions {
   /** HMAC key shared with the MCP server. */
   secret: string;
@@ -55,24 +103,37 @@ export class ApprovalService {
     const out = [];
     for (const p of pending) {
       const account = accountFor(policyFor(p.tool), p.args);
-      out.push(
-        await this.prisma.approval.upsert({
-          where: { runId_providerCallId: { runId, providerCallId: p.toolCallId } },
-          create: {
-            runId,
-            providerCallId: p.toolCallId,
-            tool: p.tool,
-            account,
-            args: p.args as Prisma.InputJsonValue,
-            actionHash: p.actionHash,
-            expiresAt,
-            ...(previews?.has(p.toolCallId)
-              ? { preview: previews.get(p.toolCallId) as Prisma.InputJsonValue }
-              : {}),
+      const row = await this.prisma.approval.upsert({
+        where: { runId_providerCallId: { runId, providerCallId: p.toolCallId } },
+        create: {
+          runId,
+          providerCallId: p.toolCallId,
+          tool: p.tool,
+          account,
+          args: p.args as Prisma.InputJsonValue,
+          actionHash: p.actionHash,
+          expiresAt,
+          ...(previews?.has(p.toolCallId)
+            ? { preview: previews.get(p.toolCallId) as Prisma.InputJsonValue }
+            : {}),
+        },
+        update: {}, // never reset a decision that was already made
+      });
+      out.push(row);
+      // One open question per draft: asking again (or for another account spelling of the same send) replaces the
+      // older ones, so a bare "yes" never has several of the same email to choose between.
+      const draftId = (p.args as { draftId?: unknown } | null)?.draftId;
+      if (DRAFT_TOOLS.includes(p.tool) && typeof draftId === 'string')
+        await retireApprovals(
+          this.prisma,
+          this.tasks,
+          {
+            tool: { in: DRAFT_TOOLS },
+            args: { path: ['draftId'], equals: draftId },
+            id: { not: row.id },
           },
-          update: {}, // never reset a decision that was already made
-        }),
-      );
+          'the same draft was asked about again',
+        );
     }
     return out;
   }

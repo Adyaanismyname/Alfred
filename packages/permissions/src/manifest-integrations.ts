@@ -92,13 +92,18 @@ export const integrationDefs: ToolDef[] = [
   ),
   internal(
     'gmail_create_draft',
-    "Write a new email as a Gmail draft in the owner's account, optionally with stored files attached (attachmentIds). Nothing is sent. Returns draftId and contentHash: pass both to gmail_send_draft (send now) or gmail_schedule_draft (send later).",
+    "Write a new email as a Gmail draft in the owner's account, optionally with stored files attached (attachmentIds). Nothing is sent. Returns draftId and contentHash: pass both to gmail_send_draft (send now) or gmail_schedule_draft (send later). To CHANGE a draft you already wrote, write the corrected one with replacesDraftId set to the old draftId: the old one is deleted.",
     { accountArg: 'account' },
   ),
   internal(
     'gmail_create_reply_draft',
-    'Write a reply to a message as a draft in its thread (replyAll to include everyone), optionally with stored files attached (attachmentIds). Nothing is sent. Returns draftId and contentHash.',
+    'Write a reply to a message as a draft in its thread (replyAll to include everyone), optionally with stored files attached (attachmentIds). Nothing is sent. Returns draftId and contentHash. To CHANGE a reply draft you already wrote, set replacesDraftId to the old draftId: the old one is deleted.',
     { accountArg: 'account' },
+  ),
+  internal(
+    'gmail_delete_draft',
+    'Delete an email draft Alfred wrote and withdraw any pending question about sending it ("delete the other drafts"). Only Alfred\'s own unsent drafts; never one that is scheduled to send.',
+    { accountArg: 'account', idempotency: 'naturally_idempotent' },
   ),
   approval(
     'gmail_send_draft',

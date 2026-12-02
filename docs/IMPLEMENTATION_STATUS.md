@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: coding tasks without a repository, and files for the owner (2026-12-02). Update this file at the end of every milestone._
+_Last updated: replacing and deleting email drafts, one open question per draft (2026-12-02). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -87,6 +87,23 @@ request as too large, with no way to measure again. Now only an input clearly ov
 
 Verified: unit tests, build, lint, simulated benchmark (heavy day: 72 of 108 calls through, from 37). Not verified:
 either 20B against the real providers, or its answer quality.
+
+## Email drafts: changes replace the old draft; no piled-up approvals (2026-12-02; see [GMAIL.md](./GMAIL.md))
+
+✅ in tests (fake Gmail, real Postgres and MCP). 🟡 not run against real Gmail or WhatsApp.
+Incident: asking for a change to a draft left the old drafts and their approvals open, so "send it" met four open
+questions ("I've got 4 things waiting on you") listed as raw hashes, and "the first one" went to the model, which
+guessed wrong.
+
+- `gmail_create_draft` / `gmail_create_reply_draft` take `replacesDraftId`; new `gmail_delete_draft`. The old draft is
+  deleted only after the new one exists, only if Alfred wrote it (new table `alfred_drafts`, migration
+  `20261202130000_alfred_drafts`) and no scheduled email points at it.
+- Pending approvals for a replaced or deleted draft are withdrawn (`retireApprovals`): `EXPIRED`, their waiting run
+  cancelled silently. Creating an approval for a draft already asked about does the same to the older one.
+- The "N things waiting" list shows recipient and subject (`briefApproval`), not hashes, and tells the owner to answer
+  with a number. Deliberately not widened: a bare "the first one" is still not an answer (docs: only a whole-message
+  yes/no counts).
+- Not done: a tool to list Alfred's open drafts (so "delete all other drafts" relies on the drafts in the conversation).
 
 ## Coding tasks: no repository, any repository, files to WhatsApp (2026-12-02; see [CODING.md](./CODING.md))
 

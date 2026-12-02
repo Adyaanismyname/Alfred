@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { authorize, canonicalId, parseAllowlist, type AuthConfig } from './identity.js';
 import { matchApprovalIntent } from './intent.js';
 import { splitMessage, toChatText } from './chunk.js';
-import { describeApproval } from './approval-text.js';
+import { briefApproval, describeApproval } from './approval-text.js';
 import type { InboundMessage } from './types.js';
 
 const cfg: AuthConfig = {
@@ -292,5 +292,37 @@ describe('Cloudflare speech-to-text', () => {
   it('fails without echoing the response body', async () => {
     const m = await make(new Response('secret words', { status: 500 }));
     await expect(m.transcribe(new Uint8Array([1]))).rejects.toThrow(/HTTP 500$/);
+  });
+});
+
+describe('choosing between several approvals', () => {
+  it('names each by what it does, never by ids or hashes', () => {
+    const exp = new Date(NOW + 3600_000);
+    const mail = {
+      tool: 'gmail_send_draft',
+      account: 'default',
+      args: { draftId: 'r-9014034160588522204', contentHash: 'a'.repeat(64) },
+      preview: {
+        to: ['bob@y.com'],
+        subject: 'YOLO inference notebook',
+        body: 'Hi',
+        contentHash: 'b',
+      },
+      expiresAt: exp,
+    };
+    expect(briefApproval(mail)).toBe('send email to bob@y.com: "YOLO inference notebook"');
+    // without a preview it still shows no hash or draft id
+    const bare = briefApproval({ ...mail, preview: undefined });
+    expect(bare).toBe('gmail send draft (default)');
+    expect(bare).not.toMatch(/[0-9a-f]{20}|r-9014/);
+    expect(briefApproval({ ...mail, tool: 'gmail_schedule_draft' })).toMatch(/^schedule email to/);
+    expect(
+      briefApproval({
+        tool: 'coding_create_pr',
+        account: 'me/demo',
+        args: { repo: 'me/demo', title: 'Rate-limit login', headSha: 'f'.repeat(40) },
+        expiresAt: exp,
+      }),
+    ).toBe('open a pull request on me/demo: "Rate-limit login"');
   });
 });

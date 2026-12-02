@@ -68,6 +68,17 @@ the model. The approval shows the files (`Attached: report.pdf (120 KB)`), and t
 type and size, so a draft whose files change is refused like one whose text changes. Drafts without files hash exactly
 as before (already-scheduled emails are unaffected). Uses `gmail.compose`, which you already granted.
 
+**Changing a draft.** "make it shorter" / "sign it Adyaan": the model writes the corrected draft with
+`replacesDraftId` set to the old one. The new draft is written first (a failure never leaves you with none), then the
+old one is deleted in Gmail and every pending "send this?" question about it is withdrawn: those approvals end
+`EXPIRED`, a run that was only waiting on them is cancelled without a message, and a late "yes" quoting the old
+question is told it is no longer waiting. `gmail_delete_draft` does the same without a replacement ("delete the
+other drafts"). Alfred only touches drafts it wrote itself (table `alfred_drafts`), never your own, and refuses while a
+scheduled email still points at the draft. Asking to send the same draft again (or the same send spelled with another
+`account`) also replaces the older question, so a bare "yes" never has several copies of one email to choose between.
+When several different questions are open, Alfred lists them by recipient and subject ("1. send email to …: "Subject"")
+and wants "yes 1" / "no 2" / "yes to all"; "the first one" alone is not an answer.
+
 ## How it stays safe
 
 - An approval is bound to the draft's **content hash**. If the draft changes afterwards (in Gmail or anywhere), the

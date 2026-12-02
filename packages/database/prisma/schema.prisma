@@ -438,6 +438,7 @@ model IntegrationAccount {
   records     AcademicRecord[]
   eventRefs   CalendarEventRef[]
   scheduled   ScheduledEmail[]
+  drafts      AlfredDraft[]
 
   @@unique([provider, externalId])
   @@unique([label])
@@ -909,6 +910,20 @@ enum ScheduledEmailStatus {
 
 /// A Gmail draft the owner approved for sending at a later time. Gmail's API has no scheduled send, so the
 /// MCP server sends it when due, after re-checking that the draft still has the approved content hash.
+/// A Gmail draft Alfred itself wrote. Only these may be replaced or deleted by Alfred: the owner's own drafts, and
+/// anything a prompt-injected email might name, are never touched.
+model AlfredDraft {
+  id        String   @id @default(uuid()) @db.Uuid
+  accountId String   @db.Uuid
+  draftId   String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  account IntegrationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, draftId])
+  @@map("alfred_drafts")
+}
+
 model ScheduledEmail {
   id          String               @id @default(uuid()) @db.Uuid
   accountId   String               @db.Uuid

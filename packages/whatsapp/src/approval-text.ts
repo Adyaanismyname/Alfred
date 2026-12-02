@@ -132,6 +132,25 @@ function describePullRequest(a: ApprovalView): string | undefined {
   ].join('\n');
 }
 
+/** One line naming what an approval is about, for choosing between several. Never ids or hashes. */
+export function briefApproval(a: ApprovalView): string {
+  const args = (a.args ?? {}) as Record<string, unknown>;
+  const p = (a.preview ?? {}) as Record<string, unknown>;
+  const label = a.tool.replace(/_/g, ' ');
+  if (a.tool === 'gmail_send_draft' || a.tool === 'gmail_schedule_draft') {
+    const to = list(p.to).join(', ');
+    const subject = typeof p.subject === 'string' ? p.subject : '';
+    return to || subject
+      ? `${a.tool === 'gmail_schedule_draft' ? 'schedule' : 'send'} email to ${to || '?'}: "${clip(subject || '(no subject)', 60)}"`
+      : `${label}${a.account && a.account !== 'none' ? ` (${a.account})` : ''}`;
+  }
+  if (a.tool === 'coding_create_pr' && typeof args.repo === 'string')
+    return `open a pull request on ${args.repo}${typeof args.title === 'string' ? `: "${clip(args.title, 60)}"` : ''}`;
+  if (a.tool === 'whatsapp_send_message' && typeof args.to === 'string')
+    return `WhatsApp to ${args.to}${typeof args.text === 'string' ? `: "${clip(args.text, 50)}"` : ''}`;
+  return `${label}${a.account && a.account !== 'none' ? ` (${a.account})` : ''}`;
+}
+
 export function describeApproval(a: ApprovalView, now = new Date(), tz = 'UTC'): string {
   if (a.tool === 'coding_create_pr') {
     const pr = describePullRequest(a);
