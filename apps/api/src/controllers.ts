@@ -629,6 +629,74 @@ export class DiagnosticsController {
              count(*) FILTER (WHERE data ? 'remainingTokens')::int AS "callsWithRateLimitHeaders"
       FROM task_events WHERE type = 'agent.llm' AND at > ${since}`;
 
+    // What finding tools costs, with or without a selector. The token and neuron sums cover only calls recorded since
+    // calls were marked as asking for tools; for older records use scripts/tool-baseline.sql.
+    const discovery = await p.$queryRaw<unknown[]>`
+      SELECT count(DISTINCT "taskId") FILTER (WHERE type = 'agent.llm')::int AS runs,
+        count(*) FILTER (WHERE type = 'agent.llm')::int AS "llmCalls",
+        count(*) FILTER (WHERE type = 'agent.tool.requested' AND data->>'tool' IN ('use_tools', 'find_tools'))::int AS "discoveryCalls",
+        count(DISTINCT "taskId") FILTER (WHERE type = 'agent.tool.requested' AND data->>'tool' IN ('use_tools', 'find_tools'))::int AS "runsWithDiscovery",
+        count(*) FILTER (WHERE type = 'agent.tool.denied' AND data->>'reason' LIKE '%was not loaded%')::int AS "unloadedCalls",
+        count(*) FILTER (WHERE type = 'agent.llm.failed' AND data->>'message' LIKE '%not in request.tools%')::int AS "rejectedByProvider",
+        count(*) FILTER (WHERE type = 'agent.llm' AND data->>'discovery' = 'true')::int AS "discoveryLlmCalls",
+        coalesce(sum((data->>'inputTokens')::int) FILTER (WHERE type = 'agent.llm' AND data->>'discovery' = 'true'), 0)::int AS "discoveryInputTokens",
+        coalesce(sum((data->>'neurons')::int) FILTER (WHERE type = 'agent.llm' AND data->>'discovery' = 'true'), 0)::int AS "discoveryNeurons",
+        coalesce(sum((data->>'waitedMs')::int) FILTER (WHERE type = 'agent.llm' AND data->>'discovery' = 'true'), 0)::int AS "discoveryWaitedMs",
+        round(avg((data->>'offeredToolTokens')::int))::int AS "avgOfferedToolTokens",
+        (SELECT coalesce(jsonb_object_agg(via, n), '{}') FROM (
+          SELECT data->>'via' AS via, count(*) AS n FROM task_events
+          WHERE type = 'agent.tools.loaded' AND at > ${since} GROUP BY 1) v) AS "loadedDuringRuns"
+      FROM task_events WHERE at > ${since} AND type LIKE 'agent.%'`;
+
+    // The tool selector, if one is configured. "called" counts tool calls made by runs that had a selection, and
+    // "calledAndPicked" those it had picked: in shadow mode that is its recall on real requests (cached and
+    // directly named tools included, so it can only understate what was available).
+    const selector = await p.$queryRaw<unknown[]>`
+      SELECT s.data->>'mode' AS mode, count(*)::int AS selections,
+        count(*) FILTER (WHERE s.data ? 'failure')::int AS failures,
+        count(*) FILTER (WHERE s.data->>'switchedOff' = 'true')::int AS "switchedOff",
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY (s.data->>'latencyMs')::int)::int AS "p50LatencyMs",
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY (s.data->>'latencyMs')::int)::int AS "p95LatencyMs",
+        round(avg((s.data->>'candidates')::int))::int AS "avgCandidates",
+        round(avg(jsonb_array_length(s.data->'tools')), 2)::float AS "avgPicked",
+        round(avg((s.data->>'toolTokens')::int))::int AS "avgPickedTokens",
+        coalesce(sum((s.data->>'inputTokens')::int), 0)::int AS "inputTokens",
+        coalesce(sum((s.data->>'outputTokens')::int), 0)::int AS "outputTokens",
+        coalesce(sum((s.data->>'costUsd')::numeric), 0)::float AS "costUsd",
+        string_agg(DISTINCT s.data->>'billingSource', ',') AS "billingSources",
+        coalesce(sum(c.called), 0)::int AS called,
+        coalesce(sum(c.picked), 0)::int AS "calledAndPicked"
+      FROM task_events s
+      LEFT JOIN LATERAL (
+        SELECT count(*) AS called, count(*) FILTER (WHERE s.data->'tools' ? (x.data->>'tool')) AS picked
+        FROM task_events x
+        WHERE x."taskId" = s."taskId" AND x.type = 'agent.tool.requested' AND NOT s.data ? 'failure'
+          AND x.data->>'tool' NOT IN ('use_tools', 'find_tools', 'util_calculate')) c ON true
+      WHERE s.type = 'agent.tools.selected' AND s.at > ${since}
+      GROUP BY 1 ORDER BY 1`;
+
+    // Whole runs, grouped by how their tools were chosen: what to compare before and after turning a selector on.
+    const toolModes = await p.$queryRaw<unknown[]>`
+      SELECT CASE WHEN r."toolSelection" IS NULL THEN 'none'
+                  WHEN r."toolSelection" ? 'failure' THEN 'fallback'
+                  ELSE r."toolSelection"->>'mode' END AS mode,
+        count(*)::int AS runs,
+        count(*) FILTER (WHERE r.status = 'SUCCEEDED')::int AS succeeded,
+        round(avg(r.iterations)::numeric, 2)::float AS "avgModelCalls",
+        round(avg(r."inputTokens"))::int AS "avgInputTokens",
+        round(avg(r."outputTokens"))::int AS "avgOutputTokens",
+        round(avg(n.neurons))::int AS "avgNeurons",
+        round(avg(n.offered))::int AS "avgOfferedToolTokens",
+        percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (r."finishedAt" - r."createdAt")) * 1000)::int AS "p50RunMs",
+        percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM (r."finishedAt" - r."createdAt")) * 1000)::int AS "p95RunMs"
+      FROM agent_runs r
+      LEFT JOIN LATERAL (
+        SELECT coalesce(sum((e.data->>'neurons')::int), 0) AS neurons,
+               avg((e.data->>'offeredToolTokens')::int) AS offered
+        FROM tasks t JOIN task_events e ON e."taskId" = t.id AND e.type = 'agent.llm'
+        WHERE t."runId" = r.id) n ON true
+      WHERE r."createdAt" > ${since} GROUP BY 1 ORDER BY runs DESC`;
+
     const recentFailures = await p.$queryRaw<unknown[]>`
       SELECT at, data->>'kind' AS kind, (data->>'status')::int AS status, data->>'message' AS message
       FROM task_events WHERE type = 'agent.llm.failed' AND at > ${since} ORDER BY at DESC LIMIT 10`;
@@ -647,6 +715,9 @@ export class DiagnosticsController {
         Object.fromEntries(Object.entries(r).map(([k, v]) => [k, num(v)])),
       ),
       llmEvents: rows(events),
+      toolDiscovery: rows(discovery)[0] ?? null,
+      toolSelector: rows(selector),
+      toolModes: rows(toolModes),
       recentLlmFailures: rows(recentFailures),
     };
   }

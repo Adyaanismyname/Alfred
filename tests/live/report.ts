@@ -99,6 +99,49 @@ export function summarize(results: ScenarioResult[]) {
   });
 }
 
+// gpt-oss-120b's Cloudflare list rates, to express Groq usage in the same unit; a calculation, not a measurement
+const NEURONS_PER_M = { input: 31_818, output: 68_182 };
+
+/** What each variant spent and what its selector did, summed over its turns. */
+export function efficiency(results: ScenarioResult[]) {
+  const names = [...new Set(results.map((r) => `${r.variant} · ${r.model}`))];
+  return names.map((name) => {
+    const t = results
+      .filter((r) => !r.error && `${r.variant} · ${r.model}` === name)
+      .flatMap((r) => r.turns.map((x) => x.record));
+    const sum = (f: (x: (typeof t)[number]) => number | undefined) =>
+      t.reduce((n, x) => n + (f(x) ?? 0), 0);
+    const picked = t.flatMap((x) => (x.selection ? [x.selection] : []));
+    const input = sum((x) => x.inputTokens);
+    const output = sum((x) => x.outputTokens);
+    const active = t.map((x) => x.turnMs - (x.pacedMs ?? 0));
+    return {
+      name,
+      turns: t.length,
+      calls: sum((x) => x.llmCalls),
+      input,
+      cached: sum((x) => x.cachedInputTokens),
+      output,
+      neurons: Math.round((input * NEURONS_PER_M.input + output * NEURONS_PER_M.output) / 1e6),
+      discovery: sum((x) => x.discoverySteps),
+      rejections: sum((x) => x.rejections),
+      retries: sum((x) => x.retries),
+      activeP50: q(active, 0.5),
+      activeTotal: active.reduce((a, b) => a + b, 0),
+      paced: sum((x) => x.pacedMs),
+      selections: picked.length,
+      selectorFailures: picked.filter((s) => s.failure).length,
+      notFree: picked.filter(
+        (s) => !s.failure && (s.billingSource !== 'free' || (s.costUsd ?? 0) > 0),
+      ).length,
+      selectorP50: q(
+        picked.map((s) => s.latencyMs),
+        0.5,
+      ),
+    };
+  });
+}
+
 export function markdown(
   results: ScenarioResult[],
   meta: { date: string; budget: number },
@@ -145,6 +188,18 @@ export function markdown(
     ),
     '',
   ];
+  const sec = (ms: number) => (Number.isNaN(ms) ? 'n/a' : (ms / 1000).toFixed(1));
+  L.push(
+    '## Efficiency (summed over turns)',
+    '',
+    '| Variant · model | Turns | Model calls | Input tokens | Cached input | Output tokens | 120B neurons (calculated) | Discovery steps | Provider rejections | Retries | Turn time p50 / total (s, without pacing) | Pacing (s) | Selector runs / failed / not free | Selector p50 (s) |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
+    ...efficiency(results).map(
+      (e) =>
+        `| ${e.name} | ${e.turns} | ${e.calls} | ${e.input} | ${e.cached} | ${e.output} | ${e.neurons} | ${e.discovery} | ${e.rejections} | ${e.retries} | ${sec(e.activeP50)} / ${sec(e.activeTotal)} | ${sec(e.paced)} | ${e.selections} / ${e.selectorFailures} / ${e.notFree} | ${sec(e.selectorP50)} |`,
+    ),
+    '',
+  );
   const ids = [...new Set(results.map((r) => r.scenario))].sort();
   const cols = [...new Set(results.map((r) => `${r.variant} · ${r.model}`))];
   L.push(

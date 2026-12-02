@@ -289,6 +289,24 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
         },
       ],
     });
+    await prisma.taskEvent.createMany({
+      data: [
+        {
+          taskId: task.id,
+          type: 'agent.tools.selected',
+          data: { mode: 'shadow', tools: ['memory_search'], latencyMs: 80 },
+        },
+        {
+          taskId: task.id,
+          type: 'agent.llm',
+          data: { inputTokens: 700, neurons: 20, discovery: true },
+        },
+        { taskId: task.id, type: 'agent.tools.loaded', data: { via: 'use_tools' } },
+        { taskId: task.id, type: 'agent.tool.requested', data: { tool: 'use_tools' } },
+        { taskId: task.id, type: 'agent.tool.requested', data: { tool: 'memory_search' } },
+        { taskId: task.id, type: 'agent.tool.requested', data: { tool: 'lms_grades' } },
+      ],
+    });
     const r = await api('GET', '/v1/diagnostics/llm?hours=24');
     expect(r.status).toBe(200);
     const d = await json(r);
@@ -300,6 +318,26 @@ dbDescribe('API over HTTP (Nest + real services + Postgres)', () => {
       maxIn: 5000,
       maxOut: 2048,
     });
+    expect(d.toolDiscovery).toMatchObject({
+      discoveryCalls: 1,
+      runsWithDiscovery: 1,
+      discoveryLlmCalls: 1,
+      discoveryInputTokens: 700,
+      discoveryNeurons: 20,
+      loadedDuringRuns: { use_tools: 1 },
+    });
+    expect(d.toolSelector).toMatchObject([
+      {
+        mode: 'shadow',
+        selections: 1,
+        failures: 0,
+        p50LatencyMs: 80,
+        avgPicked: 1,
+        called: 2,
+        calledAndPicked: 1,
+      },
+    ]);
+    expect(d.toolModes).toMatchObject([{ mode: 'none', runs: 3 }]);
     expect(d.runs.find((x: { profile: string }) => x.profile === 'chat')).toMatchObject({
       status: 'FAILED',
       n: 1,

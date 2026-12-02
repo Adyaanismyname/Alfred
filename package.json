@@ -20,6 +20,8 @@
     "whatsapp:link": "node scripts/whatsapp-link.mjs",
     "eval:live": "vitest run -c vitest.live.config.ts",
     "eval:providers": "EVAL_PROVIDERS=1 vitest run -c vitest.live.config.ts tests/live/providers.eval.ts",
+    "eval:compare": "LIVE_MODELS=120b=openai/gpt-oss-120b LIVE_VARIANTS=catalog-cache,jev-cache LIVE_ONLY=H08,E01,L07,C01,M01 LIVE_JUDGE_MODEL=none LIVE_TOKEN_BUDGET=${LIVE_TOKEN_BUDGET:-170000} LIVE_OUT=${LIVE_OUT:-eval-results/compare.jsonl} TOOL_SELECTOR_MODEL=jev-1.13-free vitest run -c vitest.live.config.ts tests/live/live.eval.ts --silent=false",
+    "eval:selector": "EVAL_SELECTOR=1 vitest run -c vitest.live.config.ts tests/live/selector.eval.ts --silent=false",
     "lms:check": "tsx apps/mcp-server/src/lms-check.ts",
     "bench": "vitest run -c vitest.bench.config.ts"
   },

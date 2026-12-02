@@ -7,3 +7,4 @@ export * from './grounding.js';
 export * from './confirm.js';
 export * from './routing.js';
 export * from './catalog.js';
+export * from './selector.js';

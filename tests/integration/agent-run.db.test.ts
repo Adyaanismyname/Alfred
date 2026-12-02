@@ -1,7 +1,13 @@
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { toolSelectorEnv } from '@alfred/config';
 import { AgentLimits } from '@alfred/contracts';
-import { ToolGatewayError, type ToolCallRequest, type ToolGateway } from '@alfred/agent-core';
+import {
+  ToolGatewayError,
+  type SelectionContext,
+  type ToolCallRequest,
+  type ToolGateway,
+} from '@alfred/agent-core';
 import { PostgresNonceStore, type PrismaClient } from '@alfred/database';
 import {
   FailoverProvider,
@@ -18,6 +24,7 @@ import { createLogger } from '@alfred/observability';
 import { DefaultPermissionEngine, defaultRegistry, issueGrant } from '@alfred/permissions';
 import {
   type AgentArchitecture,
+  type ToolSelectionSetup,
   AGENT_RUN_TASK,
   ApprovalAlreadyDecidedError,
   ApprovalExpiredError,
@@ -30,6 +37,7 @@ import {
   TaskService,
 } from '@alfred/task-engine';
 import { Outbox, Settler } from '@alfred/whatsapp';
+import { createToolSelection } from '../../apps/agent-worker/src/jev.js';
 import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { dbDescribe, resetDb, testPrisma } from '../helpers/db.js';
 
@@ -96,6 +104,7 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
       approvalsSvc?: ApprovalService;
       limits?: Partial<AgentLimits>;
       architecture?: AgentArchitecture;
+      selection?: ToolSelectionSetup;
     } = {},
   ) {
     const llm = new ScriptedProvider(steps);
@@ -107,6 +116,7 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
       registry: defaultRegistry,
       limits: AgentLimits.parse(o.limits ?? {}),
       architecture: o.architecture,
+      selection: o.selection,
       approvals: o.approvalsSvc ?? approvals,
       conversations,
       memories,
@@ -634,6 +644,172 @@ dbDescribe('agent runs end to end (Postgres + real MCP server over HTTP)', () =>
     const system = w.llm.requests[1]!.messages[0]!.content as string;
     expect(system).toMatch(/REFERENCES[\s\S]*demo_send_note: draftId=r-77/);
     expect(system).not.toContain('IGNORE ALL RULES');
+  });
+
+  /** A selector that scores `names` high and everything else zero, or fails. */
+  function selecting(mode: 'on' | 'shadow', names: string[] | 'fails') {
+    const asked: SelectionContext[] = [];
+    const setup: ToolSelectionSetup = {
+      mode,
+      policy: { threshold: 0.5, budgetTokens: 2000, maxTools: 8 },
+      selector: {
+        async selectTools(context, candidates) {
+          asked.push(context);
+          if (names === 'fails') throw new Error('selector HTTP 503');
+          return {
+            scores: Object.fromEntries(
+              candidates.map((c) => [c.name, names.includes(c.name) ? 0.9 : 0]),
+            ),
+            model: 'fake-free',
+            latencyMs: 1,
+          };
+        },
+      },
+    };
+    return { setup, asked };
+  }
+  const offeredTo = (llm: ScriptedProvider, i: number) =>
+    llm.requests[i]!.tools!.map((t) => t.name);
+  const systemOf = (llm: ScriptedProvider) => llm.requests[0]!.messages[0]!.content as string;
+
+  it('starts with the selected tools and no catalog, and resumes with the same ones', async () => {
+    const s = selecting('on', ['demo_send_note']);
+    const w = world([call('demo_send_note', NOTE, 'c1'), { text: 'sent' }], {
+      architecture: { toolMode: 'catalog' },
+      selection: s.setup,
+    });
+    const run = await start('tell my supervisor');
+    await w.runner.process(run.taskId);
+    expect(offeredTo(w.llm, 0)).toContain('demo_send_note');
+    expect(offeredTo(w.llm, 0)).toContain('find_tools');
+    expect(offeredTo(w.llm, 0)).not.toContain('use_tools');
+    expect(offeredTo(w.llm, 0)).not.toContain('memory_search');
+    expect(systemOf(w.llm)).toContain('find_tools');
+    expect(systemOf(w.llm)).not.toContain('TOOL DISCOVERY');
+    // being picked grants nothing: the owner is still asked
+    expect((await taskOf(run.taskId)).status).toBe('WAITING_APPROVAL');
+    const pending = await prisma.approval.findFirstOrThrow({ where: { runId: run.runId } });
+    await approvals.decide(pending.id, 'approve', 'api');
+    await w.runner.process(run.taskId);
+    expect(offeredTo(w.llm, 1)).toEqual(offeredTo(w.llm, 0));
+    expect(s.asked).toHaveLength(1);
+    expect(s.asked[0]!.message).toBe('tell my supervisor');
+    expect(mcp.outbox.items).toHaveLength(1);
+    const row = await prisma.agentRun.findUniqueOrThrow({ where: { id: run.runId } });
+    expect(row.toolSelection).toMatchObject({ mode: 'on', tools: ['demo_send_note'] });
+  });
+
+  it('lets the model find a tool the selector missed, by describing it', async () => {
+    const w = world(
+      [
+        call('find_tools', { query: 'search remembered facts in memory' }, 'f1'),
+        { text: 'found it' },
+      ],
+      { architecture: { toolMode: 'catalog' }, selection: selecting('on', []).setup },
+    );
+    const run = await start('what do you know about me?');
+    await w.runner.process(run.taskId);
+    expect(offeredTo(w.llm, 0)).not.toContain('memory_search');
+    expect(offeredTo(w.llm, 1)).toContain('memory_search');
+    expect((await taskOf(run.taskId)).status).toBe('SUCCEEDED');
+    const events = await prisma.taskEvent.findMany({ orderBy: { id: 'asc' } });
+    const of = (type: string) => events.filter((e) => e.type === type).map((e) => e.data);
+    expect(of('agent.tools.loaded')).toMatchObject([{ via: 'find_tools' }]);
+    expect(of('agent.llm')[0]).toMatchObject({ offeredTools: expect.any(Number) });
+  });
+
+  it('falls back to the catalog when the selector fails, and records why', async () => {
+    const w = world([{ text: 'hey' }], {
+      architecture: { toolMode: 'catalog' },
+      selection: selecting('on', 'fails').setup,
+    });
+    const run = await start('hey');
+    await w.runner.process(run.taskId);
+    expect((await taskOf(run.taskId)).status).toBe('SUCCEEDED');
+    expect(offeredTo(w.llm, 0)).toContain('use_tools');
+    expect(offeredTo(w.llm, 0)).not.toContain('find_tools');
+    expect(systemOf(w.llm)).toContain('TOOL DISCOVERY');
+    const event = await prisma.taskEvent.findFirstOrThrow({
+      where: { type: 'agent.tools.selected' },
+    });
+    expect(event.data).toMatchObject({ failure: 'selector HTTP 503', tools: [] });
+  });
+
+  it.each([
+    [
+      'times out',
+      ((_u, init) =>
+        new Promise((_r, reject) =>
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason as Error)),
+        )) as typeof fetch,
+      { failure: expect.stringMatching(/timeout/i) },
+    ],
+    [
+      'answers with an error',
+      (async () => new Response('', { status: 500 })) as typeof fetch,
+      { failure: 'selector HTTP 500' },
+    ],
+    [
+      'reports a charge',
+      (async () =>
+        Response.json({
+          model: 'jev-x-free',
+          answers: {},
+          usage: { cost: 0.01, opencode: { billing_source: 'balance' } },
+        })) as typeof fetch,
+      { switchedOff: true },
+    ],
+  ])('runs as the catalog would when Jev %s', async (_n, fetch, recorded) => {
+    const selection = createToolSelection(
+      toolSelectorEnv.parse({
+        TOOL_SELECTOR: 'on',
+        TOOL_SELECTOR_ALLOW_PRIVATE_DATA: 'true',
+        OPENCODE_API_KEY: 'k',
+        TOOL_SELECTOR_MODEL: 'jev-x-free',
+        TOOL_SELECTOR_TIMEOUT_MS: '100',
+      }),
+      createLogger({ service: 't', level: 'silent' }),
+      { fetch },
+    );
+    const w = world([{ text: 'hey' }], { architecture: { toolMode: 'catalog' }, selection });
+    const run = await start('hey');
+    await w.runner.process(run.taskId);
+    expect((await taskOf(run.taskId)).status).toBe('SUCCEEDED');
+    expect(offeredTo(w.llm, 0)).toContain('use_tools');
+    expect(offeredTo(w.llm, 0)).not.toContain('find_tools');
+    expect(systemOf(w.llm)).toContain('TOOL DISCOVERY');
+    const event = await prisma.taskEvent.findFirstOrThrow({
+      where: { type: 'agent.tools.selected' },
+    });
+    expect(event.data).toMatchObject(recorded);
+  });
+
+  it('shadow mode does not wait for a slow selector', async () => {
+    const setup = selecting('shadow', []).setup;
+    setup.selector = { selectTools: () => new Promise(() => undefined) };
+    const w = world([{ text: 'ok' }], {
+      architecture: { toolMode: 'catalog' },
+      selection: setup,
+    });
+    const run = await start('anything');
+    await w.runner.process(run.taskId);
+    expect((await taskOf(run.taskId)).status).toBe('SUCCEEDED');
+  });
+
+  it('shadow mode records the picks and changes nothing', async () => {
+    const w = world([{ text: 'ok' }], {
+      architecture: { toolMode: 'catalog' },
+      selection: selecting('shadow', ['memory_search']).setup,
+    });
+    const run = await start('anything');
+    await w.runner.process(run.taskId);
+    expect(offeredTo(w.llm, 0)).toContain('use_tools');
+    expect(offeredTo(w.llm, 0)).not.toContain('memory_search');
+    // saved when the selector answers, which the run does not wait for
+    await vi.waitFor(async () => {
+      const row = await prisma.agentRun.findUniqueOrThrow({ where: { id: run.runId } });
+      expect(row.toolSelection).toMatchObject({ mode: 'shadow', tools: ['memory_search'] });
+    });
   });
 
   it('a worker lost on the last attempt ends the run, so it is reported', async () => {

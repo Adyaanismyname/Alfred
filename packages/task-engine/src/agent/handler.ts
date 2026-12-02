@@ -1,5 +1,7 @@
 import {
   buildCatalog,
+  SELECTED_TOOLS_PROMPT,
+  selectionContext,
   type CachedTool,
   currentTimeLine,
   defaultSystemPrompt,
@@ -29,6 +31,12 @@ import type { ApprovalService } from './approval-service.js';
 import { PrismaRunJournal } from './journal.js';
 import { recentActionsContext } from './recent-actions.js';
 import { conversationReferences } from './references.js';
+import {
+  selectForRun,
+  selectionApplies,
+  type RunSelection,
+  type ToolSelectionSetup,
+} from './selection.js';
 import { RunMessageStore } from './message-store.js';
 import { AGENT_RUN_TASK } from './run-service.js';
 
@@ -101,6 +109,8 @@ export interface AgentHandlerDeps {
   timezone: string;
   /** How the agent is assembled. Every field is measured by the live evaluation (`pnpm eval:live`). */
   architecture?: AgentArchitecture;
+  /** Picks the tool definitions a new run starts with (docs/TOOL_SELECTION.md). Unset = no selector. */
+  selection?: ToolSelectionSetup;
   /** Replaces the opening persona line of the system prompt (see CHAT_PERSONA). */
   persona?: string;
   /** Appended to the system prompt (see CHAT_STYLE). */
@@ -197,18 +207,40 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
         d.approvals.decisionsFor(runId),
       ]);
       let prior = stored;
+      // Telemetry rows are written off the critical path and awaited once, before the run's outcome is recorded.
+      const telemetry: Promise<unknown>[] = [];
+      let selection = run.toolSelection as RunSelection | null;
       if (prior.length === 0) {
-        prior = await buildInitialMessages(d, run.conversationId, runId);
+        const built = await buildInitialMessages(d, run.conversationId, runId, ctx.signal);
+        const save = async (s: RunSelection) => {
+          await d.prisma.agentRun.update({
+            where: { id: runId },
+            data: { toolSelection: s as unknown as Prisma.InputJsonValue },
+          });
+          await d.prisma.taskEvent.create({
+            data: {
+              taskId: ctx.task.id,
+              type: 'agent.tools.selected',
+              data: s as unknown as Prisma.InputJsonValue,
+            },
+          });
+        };
+        selection = built.selection;
+        // Saved before the messages: a resumed run must find the selection its system prompt was written for.
+        if (built.selection) await save(built.selection);
+        // In shadow mode nothing waits for the selector, not even the end of the run.
+        void built.shadow
+          ?.then((s) => s && save(s))
+          .catch((e: unknown) => d.log?.warn({ err: String(e) }, 'shadow selection not saved'));
+        prior = built.messages;
         await store.appendAll(runId, prior);
       }
+      const selected = selectionApplies(selection);
+      const toolMode = selected ? 'selected' : d.architecture?.toolMode;
       const toolCacheTokens = d.architecture?.toolCacheTokens ?? TOOL_CACHE_TOKENS;
       const caching =
-        d.architecture?.toolMode === 'catalog' &&
-        toolCacheTokens > 0 &&
-        run.conversationId !== null;
+        (toolMode === 'catalog' || selected) && toolCacheTokens > 0 && run.conversationId !== null;
       const activeTools = caching ? await loadToolCache(d, run.conversationId!) : [];
-      // Telemetry rows are written off the critical path and awaited once, before the run's outcome is recorded.
-      const telemetry: Promise<void>[] = [];
 
       const outcome = await runAgent(
         {
@@ -218,6 +250,7 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           profile: run.profile as ModelProfile,
           priorMessages: prior,
           activeTools,
+          preselected: selected ? selection!.tools : undefined,
           grants,
           rejectedToolCallIds,
           carriedStats: {
@@ -239,7 +272,7 @@ export function createAgentRunHandler(d: AgentHandlerDeps): TaskHandler {
           registry: d.registry,
           limits: d.limits,
           reliability: { shadowChecks: d.architecture?.shadowChecks },
-          toolMode: d.architecture?.toolMode,
+          toolMode,
           toolCacheTokens,
           reasoningEffort: d.architecture?.reasoningEffort,
           signal: ctx.signal,
@@ -342,31 +375,58 @@ async function buildInitialMessages(
   d: AgentHandlerDeps,
   conversationId: string | null,
   runId: string,
-): Promise<LlmMessage[]> {
+  signal?: AbortSignal,
+): Promise<{
+  messages: LlmMessage[];
+  selection: RunSelection | null;
+  shadow?: Promise<RunSelection | null>;
+}> {
   const arch = d.architecture ?? {};
-  const [facts, conv, actions, catalog, references] = await Promise.all([
-    d.memories.confirmedContext(),
+  const history = Promise.resolve(
     conversationId
       ? d.conversations.buildContext(conversationId, d.historyChars ?? 3_000, runId)
-      : { summary: null, messages: [] },
+      : { summary: null, messages: [] as LlmMessage[] },
+  );
+  // a selection is a hint: nothing about it may fail the run
+  const asked: Promise<RunSelection | null> = d.selection
+    ? history
+        .then(async (conv) => {
+          const cached = conversationId ? await loadToolCache(d, conversationId) : [];
+          const context = selectionContext(
+            conv.messages,
+            cached.map((t) => t.name),
+          );
+          return context ? selectForRun(d.selection!, context, d.tools, d.registry, signal) : null;
+        })
+        .catch((e: unknown) => {
+          d.log?.warn({ err: String(e) }, 'tool selection skipped');
+          return null;
+        })
+    : Promise.resolve(null);
+  const shadow = d.selection?.mode === 'shadow';
+  const [facts, conv, actions, references, selection] = await Promise.all([
+    d.memories.confirmedContext(),
+    history,
     arch.recentActions ? recentActionsContext(d.prisma, d.registry, d.timezone) : '',
-    arch.toolMode === 'catalog'
-      ? d.tools.listTools().then((tools) =>
-          buildCatalog(
-            tools.flatMap((t) => {
-              const p = d.registry.get(t.name);
-              // tools offered from the start are callable already: the catalog lists only what has to be loaded
-              return p && p.risk !== 'restricted' && !p.alwaysOffered
-                ? [{ name: t.name, description: p.description }]
-                : [];
-            }),
-          ),
-        )
-      : '',
     conversationId && arch.references !== false
       ? conversationReferences(d.prisma, d.registry, d.timezone, conversationId)
       : '',
+    shadow ? null : asked,
   ]);
+  // With a usable selection the model gets a short note instead of the catalog.
+  const catalog = selectionApplies(selection)
+    ? SELECTED_TOOLS_PROMPT
+    : arch.toolMode === 'catalog'
+      ? buildCatalog(
+          (await d.tools.listTools()).flatMap((t) => {
+            const p = d.registry.get(t.name);
+            // tools offered from the start are callable already: the catalog lists only what has to be loaded
+            return p && p.risk !== 'restricted' && !p.alwaysOffered
+              ? [{ name: t.name, description: p.description }]
+              : [];
+          }),
+        )
+      : '';
   const known = renderKnownFacts(facts, conv.summary);
   const system = [
     defaultSystemPrompt(d.timezone, new Date(), d.persona, { time: false }),
@@ -379,7 +439,11 @@ async function buildInitialMessages(
   ]
     .filter(Boolean)
     .join('\n\n');
-  return [{ role: 'system', content: system }, ...conv.messages];
+  return {
+    messages: [{ role: 'system', content: system }, ...conv.messages],
+    selection,
+    ...(shadow ? { shadow: asked } : {}),
+  };
 }
 
 async function loadToolCache(d: AgentHandlerDeps, conversationId: string): Promise<CachedTool[]> {
@@ -460,6 +524,9 @@ async function recordEvent(d: AgentHandlerDeps, ctx: { task: { id: string } }, e
             model: e.model,
             inputTokens: e.inputTokens,
             outputTokens: e.outputTokens,
+            offeredTools: e.offeredTools,
+            offeredToolTokens: e.offeredToolTokens,
+            discovery: e.discovery,
             latencyMs: e.latencyMs,
             finishReason: e.finishReason,
             provider: e.provider,
@@ -478,6 +545,7 @@ async function recordEvent(d: AgentHandlerDeps, ctx: { task: { id: string } }, e
       });
       return;
     case 'llm.failed':
+    case 'tools.loaded':
     case 'tool.requested':
     case 'tool.denied':
     case 'tool.approval_required':

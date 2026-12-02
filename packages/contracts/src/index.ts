@@ -97,8 +97,20 @@ export type AgentLimits = z.infer<typeof AgentLimits>;
 // ---------- events (published to dashboard / WhatsApp, persisted in M2) ----------
 export type AgentEvent =
   | { type: 'run.started'; runId: string; correlationId: string }
+  /** Definitions offered during a run that it did not start with, and what asked for them. */
+  | {
+      type: 'tools.loaded';
+      runId: string;
+      via: 'use_tools' | 'find_tools' | 'direct_call';
+      tools: string[];
+    }
   | {
       type: 'llm.responded';
+      /** Tool definitions sent with the call, and their estimated cost. */
+      offeredTools?: number;
+      offeredToolTokens?: number;
+      /** The reply asked for more tool definitions (use_tools or find_tools). */
+      discovery?: boolean;
       runId: string;
       model: string;
       inputTokens: number;

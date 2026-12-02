@@ -36,6 +36,17 @@ a coding notice waits for the reply that announced its task. Production records 
 at capacity), which sent `your/repo`; the notice was sent 0.14 s before the run finished. The name was in no system,
 user or earlier conversation message.
 
+## Tool selector (2026-11-30; see [TOOL_SELECTION.md](./TOOL_SELECTION.md))
+
+🟡 Optional, off by default. Jev can pick a run's tools (`TOOL_SELECTOR=shadow|on`); the catalog is replaced by
+`find_tools`, with the catalog as the fallback. Free model only; a billing warning keeps it off across restarts.
+Migration `20261203100000_run_tool_selection`. Diagnostics add `toolDiscovery`, `toolSelector`, `toolModes`;
+`scripts/tool-baseline.sql` measures today's discovery cost. Verified with fakes (unit and real Postgres/MCP runs)
+and a simulation of 64 invented requests. **Jev run once** on those requests (2026-11-30): 70/73 needed tools,
+quiet 12/12, p95 1.52 s (timeout default now 2.5 s), all replies free. First real-model comparison
+(`pnpm eval:compare`) incomplete: 3 of 5 scenarios, equal correctness, 12% fewer input tokens; **not enough to turn it
+on**. Next: finish that run, then the baseline query and shadow mode.
+
 ## A backup Cloudflare account (2026-11-30; see [PROVIDERS.md](./PROVIDERS.md))
 
 Optional `CLOUDFLARE_BACKUP_ACCOUNT_ID` / `_API_TOKEN`: routes after the first account's, with its own neuron count and

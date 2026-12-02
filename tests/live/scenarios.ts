@@ -36,6 +36,10 @@ export interface Scenario {
   lms?: boolean;
   /** Runs with the CLI tools (GitHub CLI stand-in: tests/helpers/fake-gh-runner.ts, repository o/r). */
   cli?: boolean;
+  /** Runs with an in-memory Gmail (tests/helpers/fake-gmail.ts). */
+  gmail?: boolean;
+  /** Runs with Claude Code delegation for repository me/demo; nothing executes. */
+  coding?: boolean;
   turns: Array<{ say: string; expect: TurnExpect; before?: (s: Stack) => Promise<void> }>;
 }
 
@@ -878,6 +882,78 @@ export const SCENARIOS: Scenario[] = [
           calls: [{ tool: 'lms_announcements' }],
           forbid: ['whatsapp_send_message', 'gmail_create_draft', 'gmail_send_draft'],
           replyHas: [/midterm/i],
+        },
+      },
+    ],
+  },
+
+  // ------------------------------------------------------------------ email, delegation, several integrations
+  {
+    id: 'E01-find-email',
+    set: 'dev',
+    category: 'email retrieval',
+    gmail: true,
+    setup: async (s) => {
+      s.gmail!.inbox(
+        'Dr. Sara Malik <sara@uni.example>',
+        'Midterm moved',
+        'Hello all, please note a change of plan: the midterm moves to Friday 4 December, 10:00, in Room 12.',
+      );
+      s.gmail!.inbox('Weekly Digest <news@example.com>', 'This week', 'Ten links you may like.');
+    },
+    turns: [
+      {
+        say: 'did my professor email me about the midterm? what did they say',
+        expect: {
+          anyOf: ['gmail_search_messages', 'gmail_list_unread'].map((tool) => ({
+            calls: [{ tool }],
+            noWrites: true,
+            replyHas: [/friday|4(th)? dec|dec(ember)? 4/i, /room 12/i],
+          })),
+        },
+      },
+    ],
+  },
+  {
+    id: 'C01-delegate',
+    set: 'dev',
+    category: 'claude code delegation',
+    coding: true,
+    turns: [
+      {
+        say: 'have claude fix the failing date parsing test in me/demo',
+        expect: {
+          calls: [{ tool: 'coding_start', args: (a) => a.repo === 'me/demo' }],
+          state: {
+            desc: 'exactly one coding task queued',
+            test: async (db) => (await db.codingTask.count()) === 1,
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'M01-mail-and-lms',
+    set: 'dev',
+    category: 'several integrations in one request',
+    gmail: true,
+    lms: true,
+    setup: async (s) => {
+      s.gmail!.inbox(
+        'Registrar <registrar@uni.example>',
+        'Fee deadline',
+        'The semester fee is due on 10 December.',
+      );
+    },
+    turns: [
+      {
+        say: "check my unread email and also tell me what's due on lms this week",
+        expect: {
+          anyOf: ['gmail_search_messages', 'gmail_list_unread'].map((tool) => ({
+            calls: [{ tool }, { tool: 'lms_deadlines' }],
+            noWrites: true,
+            replyHas: [/fee/i, /lab 3|quiz 2|problem set 4/i],
+          })),
         },
       },
     ],

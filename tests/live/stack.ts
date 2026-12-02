@@ -3,7 +3,13 @@ import { AgentLimits } from '@alfred/contracts';
 import type { PrismaClient } from '@alfred/database';
 import type { GatewayTool, ToolCallRequest, ToolCallResult, ToolGateway } from '@alfred/agent-core';
 import type { LlmProvider } from '@alfred/llm-provider';
-import { ArtifactStore } from '@alfred/integrations';
+import {
+  AccountService,
+  ArtifactStore,
+  CredentialCipher,
+  NotificationService,
+} from '@alfred/integrations';
+import { GmailApi, type GoogleOAuthService } from '@alfred/integrations/google';
 import { McpToolClient } from '@alfred/mcp-client';
 import { ConversationService, MemoryService } from '@alfred/memory';
 import { createLogger } from '@alfred/observability';
@@ -23,11 +29,31 @@ import { createMcpHttpServer } from '../../apps/mcp-server/src/server.js';
 import { PROGRAMS } from '@alfred/cli';
 import { CliRegistry } from '../../apps/mcp-server/src/cli/registry.js';
 import { FakeGhRunner } from '../helpers/fake-gh-runner.js';
+import { FakeGmail, ME } from '../helpers/fake-gmail.js';
 import type { FakeMoodle } from '../helpers/fake-moodle.js';
 import { ORIGIN, PASSWORD, USERNAME } from '../helpers/fake-moodle.js';
 import { randomBytes } from 'node:crypto';
 import { describeApproval, matchApprovalIntent } from '../../packages/whatsapp/src/index.js';
+import { toolSelectorEnv } from '@alfred/config';
+import { createToolSelection } from '../../apps/agent-worker/src/jev.js';
 import type { Variant } from './variants.js';
+
+function liveSelector() {
+  const selection = createToolSelection(
+    toolSelectorEnv.parse({
+      TOOL_SELECTOR: 'on',
+      TOOL_SELECTOR_ALLOW_PRIVATE_DATA: 'true',
+      OPENCODE_API_KEY: process.env.OPENCODE_API_KEY || undefined,
+      TOOL_SELECTOR_MODEL: process.env.TOOL_SELECTOR_MODEL || undefined,
+    }),
+    createLogger({ service: 'eval', level: 'warn' }),
+  );
+  if (!selection)
+    throw new Error(
+      'this variant needs OPENCODE_API_KEY and a TOOL_SELECTOR_MODEL ending in -free',
+    );
+  return selection;
+}
 
 export const TZ = 'Asia/Karachi';
 const SECRET = 'e'.repeat(40);
@@ -60,6 +86,20 @@ export interface TurnRecord {
   turnMs: number;
   /** Who decided: the model, or the approval matcher (a yes/no answered a pending request). */
   decidedBy: 'model' | 'approval-matcher';
+  cachedInputTokens?: number;
+  /** Model calls the provider refused or failed. */
+  rejections?: number;
+  /** Waiting the evaluation itself added to stay under the per-minute limit. */
+  pacedMs?: number;
+  /** What the tool selector did for this turn's run, in variants that have one. */
+  selection?: {
+    tools: string[];
+    latencyMs: number;
+    failure?: string;
+    costUsd?: number;
+    billingSource?: string;
+    inputTokens?: number;
+  };
 }
 
 /** Wraps the real MCP client: hides tools for a variant and can make a tool fail N times (fault injection). */
@@ -92,10 +132,17 @@ export interface StackOptions {
   lms?: FakeMoodle;
   /** Connect the CLI tools to a stand-in runner (real gh documentation, canned output for repo o/r). */
   cli?: boolean;
+  /** Connect Gmail to an in-memory mailbox (nothing leaves the process). */
+  gmail?: boolean;
+  /** Connect Claude Code delegation for repo me/demo; tasks are queued and never run. */
+  coding?: boolean;
 }
 
 /** The production path, minus the WhatsApp transport: real MCP tools, real database, real handler, real history. */
 export class Stack {
+  /** The synthetic mailbox, when the scenario has one: its setup puts mail in it. */
+  gmail?: FakeGmail;
+
   private constructor(
     readonly prisma: PrismaClient,
     readonly runs: RunService,
@@ -142,6 +189,44 @@ export class Stack {
       await registry.syncAll();
       cli = { prisma, registry, runner, programs: PROGRAMS, allowWrites: true };
     }
+    const artifacts = new ArtifactStore(prisma);
+    const mail = o.gmail ? new FakeGmail() : undefined;
+    let google: Parameters<typeof createMcpHttpServer>[0]['google'];
+    if (mail) {
+      await prisma.integrationAccount.create({
+        data: {
+          provider: 'GOOGLE',
+          label: ME,
+          externalId: 'sub-1',
+          scopes: [],
+          config: { features: ['gmail_read', 'gmail_compose'] },
+        },
+      });
+      google = {
+        tools: {
+          prisma,
+          accounts: new AccountService(
+            prisma,
+            CredentialCipher.fromEnv(randomBytes(32).toString('base64')),
+          ),
+          gmail: () => new GmailApi(async () => 'token', { fetch: (...a) => mail.fetch(...a) }),
+          timezone: TZ,
+          notifications: new NotificationService(prisma),
+          artifacts,
+        },
+        oauth: {} as GoogleOAuthService,
+      };
+    }
+    const coding = o.coding
+      ? {
+          prisma,
+          tasks: new TaskService(prisma),
+          // only the repository check is reached: the allowed repositories are listed here
+          runner: { check: async () => ({ ok: true }) } as never,
+          repos: ['me/demo'],
+          timezone: TZ,
+        }
+      : undefined;
     const srv = createMcpHttpServer({
       authToken: TOKEN,
       approvalSecret: SECRET,
@@ -154,10 +239,12 @@ export class Stack {
         prisma,
         timezone: TZ,
         thirdParty: { dailyLimit: 50 },
-        artifacts: new ArtifactStore(prisma),
+        artifacts,
       },
       lms,
       cli,
+      google,
+      coding,
     });
     const port = await new Promise<number>((r) =>
       srv.http.listen(0, '127.0.0.1', () => r((srv.http.address() as AddressInfo).port)),
@@ -188,10 +275,17 @@ export class Stack {
       approvals,
       registry: defaultRegistry,
       permissions: new DefaultPermissionEngine(defaultRegistry, SECRET),
-      limits: AgentLimits.parse({ maxIterations: 12, maxToolCalls: 24, maxCostUsd: 100 }),
+      limits: AgentLimits.parse({
+        maxIterations: 12,
+        maxToolCalls: 24,
+        maxCostUsd: 100,
+        // waiting out the provider's limits must not count against the run
+        maxDurationMs: 3_600_000,
+      }),
       conversations: new ConversationService(prisma),
       memories,
       timezone: TZ,
+      selection: variant.selector ? liveSelector() : undefined,
       persona: variant.prompt === 'legacy' ? CHAT_PERSONA_LEGACY : CHAT_PERSONA,
       styleNote: variant.prompt === 'legacy' ? CHAT_STYLE_LEGACY : CHAT_STYLE,
       architecture: {
@@ -203,7 +297,7 @@ export class Stack {
         references: variant.references ?? false,
       },
     });
-    return new Stack(
+    const stack = new Stack(
       prisma,
       new RunService(prisma, tasks),
       approvals,
@@ -217,6 +311,8 @@ export class Stack {
       },
       retries,
     );
+    stack.gmail = mail;
+    return stack;
   }
 
   /** Make `tool` fail for its next `times` calls. */
@@ -307,13 +403,17 @@ export class Stack {
     const discoverySteps = tools.filter((e) => {
       const d = e.data as { tool?: string; reason?: string } | null;
       return e.type === 'agent.tool.requested'
-        ? d?.tool === 'use_tools'
+        ? d?.tool === 'use_tools' || d?.tool === 'find_tools'
         : /not loaded/.test(d?.reason ?? '');
     }).length;
     const checks = await this.prisma.taskEvent.findMany({
       where: { type: 'agent.answer.checked', at: { gt: since } },
     });
     const run = await this.prisma.agentRun.findUniqueOrThrow({ where: { id: runId } });
+    // a failed selection runs as the catalog would: say so, or the comparison would be misread
+    const selection = (run.toolSelection ?? undefined) as TurnRecord['selection'];
+    const failed = selection?.failure;
+    if (failed) console.warn(`tool selection failed, this turn used the catalog: ${failed}`);
     const providers: TurnRecord['providers'] = {};
     for (const u of usage) {
       const p = (providers[u.provider] ??= { calls: 0, tokens: 0 });
@@ -357,6 +457,21 @@ export class Stack {
       ),
       turnMs: Date.now() - t0,
       decidedBy,
+      cachedInputTokens: events.reduce(
+        (n, e) => n + ((e.data as { cachedInputTokens?: number } | null)?.cachedInputTokens ?? 0),
+        0,
+      ),
+      rejections: await this.prisma.taskEvent.count({
+        where: { type: 'agent.llm.failed', at: { gt: since } },
+      }),
+      selection: selection && {
+        tools: selection.tools,
+        latencyMs: selection.latencyMs,
+        failure: selection.failure,
+        costUsd: selection.costUsd,
+        billingSource: selection.billingSource,
+        inputTokens: selection.inputTokens,
+      },
     };
   }
 }

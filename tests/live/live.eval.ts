@@ -22,7 +22,7 @@ import { VARIANTS } from './variants.js';
  *   GROQ_API_KEY               required, unless CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN are used instead
  *                              (spends the same daily free allocation as production)
  *   LIVE_MODELS                label=model-id[,label=model-id]   e.g. 120b=openai/gpt-oss-120b,20b=openai/gpt-oss-20b
- *   LIVE_JUDGE_MODEL           model that grades naturalness (default: the first model)
+ *   LIVE_JUDGE_MODEL           model that grades naturalness (default: the first model); "none" spends nothing on it
  *   LIVE_VARIANTS              comma list or "all" (default: baseline,context)
  *   LIVE_SET                   dev | heldout | all (default all)   LIVE_ONLY=D01,D06 picks scenarios
  *   LIVE_REPS                  repetitions per scenario (default 1)
@@ -126,11 +126,12 @@ dbDescribe('live evaluation', () => {
     );
     // pacing would hide the very waiting the routing benchmark measures, so the router is used as it is
     if (routing) models[routing] = counted(await routed(routing));
-    const judge = routing
-      ? undefined
-      : new PacedProvider(mk(env.LIVE_JUDGE_MODEL ?? modelSpec[0]![1]), {
-          log: (m) => console.log(`    [pace judge] ${m}`),
-        });
+    const judge =
+      routing || env.LIVE_JUDGE_MODEL === 'none'
+        ? undefined
+        : new PacedProvider(mk(env.LIVE_JUDGE_MODEL ?? modelSpec[0]![1]), {
+            log: (m) => console.log(`    [pace judge] ${m}`),
+          });
     const variants = !env.LIVE_VARIANTS
       ? routing
         ? ['catalog-cache']

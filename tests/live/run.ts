@@ -61,7 +61,10 @@ export async function runScenario(o: {
     variant: variantByName(o.variant),
     lms: o.scenario.lms ? new FakeMoodle() : undefined,
     cli: o.scenario.cli,
+    gmail: o.scenario.gmail,
+    coding: o.scenario.coding,
   });
+  const paced = () => (o.llm as { waitedMs?: number }).waitedMs ?? 0;
   const records: Array<{ record: TurnRecord; score: TurnScore }> = [];
   try {
     await o.scenario.setup?.(stack);
@@ -69,7 +72,9 @@ export async function runScenario(o: {
     let writes = 0;
     for (const turn of o.scenario.turns) {
       await turn.before?.(stack);
+      const before = paced();
       const record = await stack.say(turn.say);
+      record.pacedMs = paced() - before;
       const score = await scoreTurn(o.prisma, turn.expect, record, history, writes);
       writes += record.toolCalls.filter(
         (c) => c.status === 'SUCCEEDED' && c.tool !== 'util_calculate',
@@ -77,6 +82,11 @@ export async function runScenario(o: {
       history += `\n${turn.say}\n${record.reply ?? ''}`;
       records.push({ record, score });
     }
+    // a run the provider cut short says nothing about the variant: left out of the numbers and run again next time
+    const cut = records.find((r) =>
+      /llm_(rate_limit|timeout|server|connection)|maxDurationMs/.test(r.record.failure ?? ''),
+    );
+    if (cut) throw new Error(`not finished: ${cut.record.failure}`);
     const questions = o.scenario.turns.map((t) => t.expect.judge ?? []);
     let judged: Awaited<ReturnType<typeof judgeScenario>> = [];
     try {
@@ -154,8 +164,9 @@ export async function runMatrix(o: MatrixOptions): Promise<ScenarioResult[]> {
   const spent = () => Object.values(o.models).reduce((n, m) => n + m.tokens(), 0);
   let skippedForBudget = 0;
   for (const rep of Array.from({ length: o.reps }, (_, i) => i + 1))
-    for (const sc of o.scenarios)
-      for (const variant of o.variants)
+    for (const [i, sc] of o.scenarios.entries())
+      // every other scenario runs the variants backwards, so none always inherits a warm prompt cache
+      for (const variant of i % 2 ? [...o.variants].reverse() : o.variants)
         for (const [model, m] of Object.entries(o.models)) {
           const k = key({ variant, model, scenario: sc.id, rep });
           if (done.has(k)) continue;

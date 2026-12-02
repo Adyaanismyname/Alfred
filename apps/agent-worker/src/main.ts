@@ -6,6 +6,7 @@ import {
   baseEnv,
   cloudflareEnv,
   entrimEnv,
+  toolSelectorEnv,
   codingEnv,
   databaseEnv,
   groqEnv,
@@ -54,6 +55,7 @@ import {
 } from '@alfred/task-engine';
 import { z } from 'zod';
 import { createCodingHandler } from './coding.js';
+import { createToolSelection } from './jev.js';
 import { buildLlm } from './llm.js';
 import { createLmsSyncHandler, LMS_SYNC_TASK } from './lms.js';
 
@@ -68,6 +70,7 @@ const env = parseEnv(
     .extend(llmRoutingEnv.shape)
     .extend(cloudflareEnv.shape)
     .extend(entrimEnv.shape)
+    .extend(toolSelectorEnv.shape)
     .extend(lmsScheduleEnv.shape)
     .extend({
       REDIS_URL: z.string().min(1),
@@ -138,6 +141,20 @@ async function main() {
         recentActions: env.AGENT_RECENT_ACTIONS,
         reasoningEffort: env.AGENT_REASONING_EFFORT,
       },
+      selection: createToolSelection(env, log, {
+        // a billing warning outlives a restart
+        switchedOffBefore:
+          env.TOOL_SELECTOR !== 'off' &&
+          (await prisma.taskEvent.count({
+            where: {
+              type: 'agent.tools.selected',
+              data: { path: ['switchedOff'], equals: true },
+              ...(env.TOOL_SELECTOR_ACKNOWLEDGED
+                ? { at: { gt: env.TOOL_SELECTOR_ACKNOWLEDGED } }
+                : {}),
+            },
+          })) > 0,
+      }),
       persona: CHAT_PERSONA,
       styleNote: CHAT_STYLE,
       log,

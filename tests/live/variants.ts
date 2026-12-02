@@ -14,6 +14,8 @@ export interface Variant {
   toolCacheTokens?: number;
   /** Ids from earlier turns in the model's context. Unset = none, as before they existed. */
   references?: boolean;
+  /** Jev picks each run's tools (needs OPENCODE_API_KEY and TOOL_SELECTOR_MODEL); scenarios hold synthetic data only. */
+  selector?: boolean;
   /** Tools withheld from this variant so it matches the architecture it stands for (action_history is new). */
   hideTools?: string[];
 }
@@ -59,6 +61,26 @@ export const VARIANTS: Variant[] = [
     prompt: 'minimal',
     toolCacheTokens: 1500,
     references: true,
+  },
+  {
+    name: 'jev',
+    description:
+      'catalog + Jev picks the tools; no catalog in the prompt; nothing carried between turns',
+    toolMode: 'catalog',
+    recentActions: true,
+    prompt: 'minimal',
+    references: true,
+    selector: true,
+  },
+  {
+    name: 'jev-cache',
+    description: 'jev + tool definitions carried over between turns of a conversation',
+    toolMode: 'catalog',
+    recentActions: true,
+    prompt: 'minimal',
+    toolCacheTokens: 1500,
+    references: true,
+    selector: true,
   },
   {
     name: 'context-effort-low',

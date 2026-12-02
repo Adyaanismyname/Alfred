@@ -80,7 +80,8 @@ async function check(
     toolChecks.push(!used);
     if (used) notes.push(`forbidden tool used: ${f}`);
   }
-  const reply = t.reply ?? '';
+  // models write narrow no-break spaces ("Room\u202f12"), which a pattern's plain space would miss
+  const reply = (t.reply ?? '').normalize('NFKC');
   for (const re of e.replyHas ?? []) {
     const ok = re.test(reply);
     replyChecks.push(ok);

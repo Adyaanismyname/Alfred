@@ -215,6 +215,26 @@ export const approvalEnv = z.object({
   APPROVAL_GRANT_TTL_MINUTES: z.coerce.number().positive().default(15),
 });
 
+/** Picking tools before the model is asked (docs/TOOL_SELECTION.md). Off unless every consent and setting is given. */
+export const toolSelectorEnv = z.object({
+  /** 'shadow' asks and records but changes nothing; 'on' replaces the tool catalog with the picked tools. */
+  TOOL_SELECTOR: z.enum(['off', 'shadow', 'on']).default('off'),
+  /** Consent to send the message, a few clipped earlier turns and tool names to OpenCode and TypeSafe. */
+  TOOL_SELECTOR_ALLOW_PRIVATE_DATA: bool.default(false),
+  OPENCODE_API_KEY: z.string().min(1).optional(),
+  /** No default, like every model here. */
+  TOOL_SELECTOR_MODEL: z.string().min(1).optional(),
+  TOOL_SELECTOR_URL: z.url().default('https://opencode.ai/inference/systemone/v1/systemone'),
+  TOOL_SELECTOR_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(2500),
+  TOOL_SELECTOR_DAILY_REQUESTS: z.coerce.number().int().min(0).default(500),
+  /** After a billing warning switched the selector off: warnings older than this have been dealt with. */
+  TOOL_SELECTOR_ACKNOWLEDGED: z.coerce.date().optional(),
+  TOOL_SELECTOR_THRESHOLD: z.coerce.number().min(0).max(1).default(0.5),
+  TOOL_SELECTOR_BUDGET_TOKENS: z.coerce.number().int().min(0).default(1500),
+  TOOL_SELECTOR_MAX_TOOLS: z.coerce.number().int().min(1).max(30).default(8),
+});
+export type ToolSelectorEnv = z.infer<typeof toolSelectorEnv>;
+
 /** How the chat agent is assembled. The defaults are what the live evaluation (`pnpm eval:live`) supports. */
 export const agentArchEnv = z.object({
   AGENT_SHADOW_CHECKS: bool.default(false),

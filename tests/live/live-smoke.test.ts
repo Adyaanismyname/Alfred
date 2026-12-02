@@ -207,7 +207,8 @@ dbDescribe('live evaluation plumbing', () => {
   });
 
   it('no variant offers or mentions an answering tool', async () => {
-    for (const { name } of VARIANTS) {
+    // the selector variants need a real Jev key; their loop is covered by agent-run.db.test.ts
+    for (const { name } of VARIANTS.filter((v) => !v.selector)) {
       const x = await run('D11', name, [{ text: 'hi' }], [1]);
       expect(String(x.llm.requests[0]!.messages[0]!.content), name).not.toMatch(/submit_answer/);
       expect(x.llm.requests[0]!.tools!.map((t) => t.name)).not.toContain('submit_answer');
@@ -233,6 +234,29 @@ dbDescribe('live evaluation plumbing', () => {
       [1],
     );
     expect(summarize([ok.r])[0]!.falseRejection).toEqual({ k: 1, n: 1 });
+  });
+
+  it('leaves a run the provider cut short unfinished, and reads replies with unusual spaces', async () => {
+    const cut = await run('D11', 'baseline', [
+      () => {
+        throw new LlmError('slow down', 'rate_limit');
+      },
+    ]);
+    expect(cut.r.error).toMatch(/not finished: llm_rate_limit/);
+    const spaced = await run('E01', 'catalog', [
+      call('use_tools', { names: ['gmail_search_messages', 'gmail_read_message'] }),
+      call('gmail_search_messages', { query: 'midterm' }),
+      (req) => ({
+        toolCalls: [
+          {
+            name: 'gmail_read_message',
+            arguments: { messageId: lastTool(req).result.messages[0].id },
+          },
+        ],
+      }),
+      { text: 'Friday, Room\u202f12' },
+    ]);
+    expect(spaced.r.turns[0]!.score.notes).toEqual([]);
   });
 
   it('resumes with the same results file and skips what is already done; honours the token budget', async () => {
@@ -291,6 +315,8 @@ describe('evaluation helpers (no database)', () => {
       'context',
       'catalog',
       'catalog-cache',
+      'jev',
+      'jev-cache',
       'context-effort-low',
       'context-effort-high',
     ]);

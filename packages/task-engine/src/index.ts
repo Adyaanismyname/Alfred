@@ -8,5 +8,6 @@ export * from './agent/journal.js';
 export * from './agent/approval-service.js';
 export * from './agent/run-service.js';
 export * from './agent/handler.js';
+export * from './agent/selection.js';
 export * from './agent/recent-actions.js';
 export * from './rate-store.js';

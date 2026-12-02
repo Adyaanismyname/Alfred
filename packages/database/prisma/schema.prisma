@@ -61,6 +61,8 @@ model AgentRun {
   estimatedCostUsd Decimal   @default(0) @db.Decimal(12, 6)
   limitHit         String?
   failureReason    String?
+  /// What the tool selector picked for this run (names and scores, no text); null when none was asked.
+  toolSelection    Json?
   createdAt        DateTime  @default(now()) @db.Timestamptz(3)
   startedAt        DateTime? @db.Timestamptz(3)
   finishedAt       DateTime? @db.Timestamptz(3)

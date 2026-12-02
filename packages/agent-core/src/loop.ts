@@ -22,7 +22,9 @@ import {
   USE_TOOLS_DEF,
   validCachedTools,
   type CachedTool,
+  toolTokens,
 } from './catalog.js';
+import { FIND_TOOLS, findToolsDef, searchTools, toolAreas } from './selector.js';
 import { confirmationLines } from './confirm.js';
 import { compactToBudget } from './context.js';
 import { EvidenceLedger, isStale, type Verification } from './evidence.js';
@@ -51,8 +53,9 @@ export interface AgentDeps {
   /**
    * 'all': every available tool is offered on every call. 'catalog': the system prompt carries a one-line catalog and
    * the model loads full tool definitions on demand with use_tools (saves prompt tokens when there are many tools).
+   * 'selected': no catalog; the run starts with `preselected` definitions and the model finds others with find_tools.
    */
-  toolMode?: 'all' | 'catalog';
+  toolMode?: 'all' | 'catalog' | 'selected';
   /** Catalog mode: how many tokens of definitions may carry over to the next run of a conversation (0 = none). */
   toolCacheTokens?: number;
   /** Reasoning models only. Unset = the provider's default. */
@@ -88,6 +91,8 @@ export interface AgentRunInput {
   systemPrompt?: string;
   /** Catalog mode: definitions loaded earlier in this conversation, offered from the first call. */
   activeTools?: CachedTool[];
+  /** 'selected' mode: definitions a selector picked for this run. The same on every invocation of the run. */
+  preselected?: string[];
 }
 
 export interface PendingApproval {
@@ -293,6 +298,17 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     allDefs.set(t.name, { name: t.name, description: p.description, parameters: t.inputSchema });
   }
   const catalog = deps.toolMode === 'catalog';
+  const selected = deps.toolMode === 'selected';
+  /** Only some definitions are offered; the model asks for the others. */
+  const onDemand = catalog || selected;
+  const search = (raw: string): string[] => {
+    try {
+      const q = (JSON.parse(raw) as { query?: unknown }).query;
+      return typeof q === 'string' ? searchTools(q, allDefs.values()) : [];
+    } catch {
+      return [];
+    }
+  };
   // Catalog mode: which tool definitions the model has loaded so far, rebuilt from the conversation so a run that
   // paused for approval resumes with exactly the tools it had (anything it already called counts as loaded).
   const namesFrom = (raw: string): string[] => {
@@ -312,22 +328,37 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     cacheable,
     budget,
   ).map((t) => t.name);
-  const loaded = new Set<string>([...always, ...carried]);
+  const preselected = (input.preselected ?? []).filter((n) => allDefs.has(n));
+  const loaded = new Set<string>([...always, ...carried, ...preselected]);
+  /** What a discovery call asked for. Searching is deterministic, so a resumed run finds the same tools again. */
+  const asksFor = (c: LlmToolCall) =>
+    c.name === USE_TOOLS
+      ? namesFrom(c.arguments)
+      : c.name === FIND_TOOLS
+        ? search(c.arguments)
+        : [];
+  const discovery = (c: LlmToolCall) => c.name === USE_TOOLS || c.name === FIND_TOOLS;
+  /** Offers definitions that were not offered yet, and records how they came to be asked for. */
+  const load = async (names: string[], via: 'use_tools' | 'find_tools' | 'direct_call') => {
+    const added = names.filter((n) => !loaded.has(n));
+    for (const n of added) loaded.add(n);
+    if (added.length) await emit({ type: 'tools.loaded', runId: input.runId, via, tools: added });
+  };
   for (const m of messages)
     if (m.role === 'assistant')
       for (const c of m.toolCalls ?? []) {
-        if (c.name === USE_TOOLS) for (const n of namesFrom(c.arguments)) loaded.add(n);
+        if (discovery(c)) for (const n of asksFor(c)) loaded.add(n);
         else loaded.add(c.name);
       }
-  if (catalog)
+  if (onDemand)
     toolCache = () => {
       // Newest first: what this run called, then what it only loaded, then what it inherited.
       const calls = messages.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []) : []));
       calls.reverse();
       return fitToolCache(
         [
-          ...calls.filter((c) => c.name !== USE_TOOLS).map((c) => c.name),
-          ...calls.flatMap((c) => (c.name === USE_TOOLS ? namesFrom(c.arguments) : [])),
+          ...calls.filter((c) => !discovery(c)).map((c) => c.name),
+          ...calls.flatMap(asksFor),
           ...carried,
         ],
         cacheable,
@@ -336,7 +367,8 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
     };
   const currentToolDefs = (): LlmToolDef[] => [
     ...(catalog ? [USE_TOOLS_DEF] : []),
-    ...[...allDefs.values()].filter((d) => !catalog || loaded.has(d.name)),
+    ...(selected ? [findToolsDef(toolAreas(allDefs.keys()))] : []),
+    ...[...allDefs.values()].filter((d) => !onDemand || loaded.has(d.name)),
   ];
 
   interface Envelope {
@@ -443,7 +475,7 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
       const names = (parseArgs(call.arguments)?.names as unknown[] | undefined) ?? [];
       const ok = names.filter((n): n is string => typeof n === 'string' && allDefs.has(n));
       const already = ok.filter((n) => loaded.has(n));
-      for (const n of ok) loaded.add(n);
+      await load(ok, 'use_tools');
       return {
         kind: 'immediate',
         msg: plainTool(call.id, USE_TOOLS, 'ok', {
@@ -454,9 +486,26 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
         }),
       };
     }
+    if (selected && call.name === FIND_TOOLS) {
+      const hits = search(call.arguments);
+      const fresh = hits.filter((n) => !loaded.has(n));
+      await load(hits, 'find_tools');
+      return {
+        kind: 'immediate',
+        msg: plainTool(call.id, FIND_TOOLS, 'ok', {
+          provided: fresh,
+          ...(fresh.length < hits.length
+            ? { alreadyProvided: hits.filter((n) => !fresh.includes(n)) }
+            : {}),
+          note: hits.length
+            ? 'These functions are now provided to you. Call the one you need.'
+            : 'Nothing matched. Describe the capability differently, or say you cannot do it.',
+        }),
+      };
+    }
     // Called without being loaded: load it now, so one more step is enough. Nothing runs until it is called again.
-    if (catalog && !loaded.has(call.name) && allDefs.has(call.name)) {
-      loaded.add(call.name);
+    if (onDemand && !loaded.has(call.name) && allDefs.has(call.name)) {
+      await load([call.name], 'direct_call');
       return block(
         'blocked',
         `tool "${call.name}" was not loaded, so nothing ran. It is loaded now: call it again with arguments that match its definition.`,
@@ -854,13 +903,14 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
       if (why) await escalate(why);
 
       st.iterations++;
+      const offered = currentToolDefs();
       let res: Awaited<ReturnType<typeof deps.llm.chat>>;
       try {
         res = await deps.llm.chat(
           {
             profile,
             messages,
-            tools: currentToolDefs(),
+            tools: offered,
             maxOutputTokens: limits.maxOutputTokens,
             ...(deps.reasoningEffort ? { reasoningEffort: deps.reasoningEffort } : {}),
             parallelToolCalls: true,
@@ -878,7 +928,7 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
         ) {
           st.llmRecoveries++;
           // a catalog tool called before it was loaded: offer it, or the retry is refused the same way
-          if (e.opts.tool && allDefs.has(e.opts.tool)) loaded.add(e.opts.tool);
+          if (e.opts.tool && allDefs.has(e.opts.tool)) await load([e.opts.tool], 'direct_call');
           await emit({
             type: 'llm.failed',
             runId: input.runId,
@@ -901,6 +951,9 @@ export async function runAgent(input: AgentRunInput, deps: AgentDeps): Promise<A
       await emit({
         type: 'llm.responded',
         runId: input.runId,
+        offeredTools: offered.length,
+        offeredToolTokens: offered.reduce((n, d) => n + toolTokens(d), 0),
+        discovery: res.toolCalls.some((c) => c.name === USE_TOOLS || c.name === FIND_TOOLS),
         model: res.model,
         inputTokens: res.usage.inputTokens,
         outputTokens: res.usage.outputTokens,
