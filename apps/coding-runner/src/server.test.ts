@@ -1,5 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, utimesSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -272,5 +279,74 @@ describe('coding runner (real git, scripted Claude)', () => {
     expect(await ws.cleanup(7, TASK, join(root, 'claude'))).toBe(0);
     expect(await ws.cleanup(7, 'none', join(root, 'claude'))).toBe(1);
     expect(existsSync(join(root, 'tasks', TASK))).toBe(false);
+  });
+
+  it('a scratch task (no repository) works in its own git directory; finished files are listed, never committed', async () => {
+    const { turn, root, client } = await start([
+      {
+        write: {
+          'build.py': 'print(1)\n',
+          '.alfred-out/report.md': '# Report\n',
+          '.alfred-out/data/table.csv': 'a,b\n1,2\n',
+          'node_modules/dep/index.js': 'x',
+        },
+        report: { summary: 'Wrote the report.', tests: [], remainingIssues: [] },
+      },
+    ]);
+    const ev = await turn({ repo: null });
+    expect(ev[0]).toMatchObject({
+      type: 'workspace',
+      base: 'main',
+      branch: 'claude/demo-0b6f4c1e',
+    });
+    const r = ev.at(-1) as Extract<CodingStreamEvent, { type: 'result' }>;
+    expect(r.outcome).toBe('success');
+    // only the source file is part of the work; the owner's files and installed packages are not committed
+    expect(r.diffStat.list.map((f) => f.path)).toEqual(['build.py']);
+    expect(r.outputs).toEqual([
+      { path: '.alfred-out/data/table.csv', sizeBytes: 8 },
+      { path: '.alfred-out/report.md', sizeBytes: 9 },
+    ]);
+    const dir = join(root, 'tasks', TASK);
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' })).toBe('');
+    // the files can be fetched for the owner
+    const f = await client.file(TASK, '.alfred-out/report.md');
+    expect(f.path).toBe('.alfred-out/report.md');
+    expect(Buffer.from(f.data).toString()).toBe('# Report\n');
+    // a repository task keeps its output out of the diff as well
+    const other = '1b6f4c1e-8f7a-4c55-9d1e-2f3a4b5c6d7e';
+    const t2 = await start([{ write: { 'a.txt': 'a', '.alfred-out/x.pdf': 'x' } }]);
+    const e2 = await t2.turn({ taskId: other, branch: 'claude/other-1b6f4c1e' });
+    const r2 = e2.at(-1) as Extract<CodingStreamEvent, { type: 'result' }>;
+    expect(r2.diffStat.list.map((x) => x.path)).toEqual(['a.txt']);
+    expect(r2.outputs).toEqual([{ path: '.alfred-out/x.pdf', sizeBytes: 1 }]);
+    const ch = await t2.client.changes(other);
+    expect(ch.changes.map((c) => c.path)).toEqual(['a.txt']);
+  });
+
+  it('hands out only files of the task: no traversal, absolute paths, git internals or links out', async () => {
+    const { turn, root, client } = await start([{ write: { '.alfred-out/ok.txt': 'ok' } }]);
+    await turn({ repo: null });
+    const dir = join(root, 'tasks', TASK);
+    writeFileSync(join(root, 'secret.txt'), 'secret');
+    symlinkSync(join(root, 'secret.txt'), join(dir, 'link.txt'));
+    symlinkSync(root, join(dir, 'linkdir'));
+    for (const bad of [
+      '../../secret.txt',
+      join(root, 'secret.txt'),
+      '.git/config',
+      'link.txt',
+      'linkdir/secret.txt',
+      '.alfred-out',
+      'missing.txt',
+      '',
+    ])
+      await expect(client.file(TASK, bad), bad).rejects.toThrow();
+    expect(Buffer.from((await client.file(TASK, '.alfred-out/ok.txt')).data).toString()).toBe('ok');
+    expect(readFileSync(join(root, 'secret.txt'), 'utf8')).toBe('secret');
+    // an unknown task has no files
+    await expect(client.file('2b6f4c1e-8f7a-4c55-9d1e-2f3a4b5c6d7e', 'a')).rejects.toThrow(
+      /no workspace/,
+    );
   });
 });

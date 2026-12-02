@@ -147,6 +147,8 @@ const coding: Parameters<typeof createMcpHttpServer>[0]['coding'] = codingCfg.CO
         : undefined,
       repos: codingCfg.CODING_REPOS,
       timezone: env.USER_TIMEZONE,
+      artifacts,
+      outboundChanged,
     }
   : undefined;
 

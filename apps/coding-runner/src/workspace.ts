@@ -1,17 +1,35 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import type {
-  CodingChange,
-  CodingChanges,
-  CodingDiffStat,
-  CodingRepoCheck,
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+} from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import {
+  CODING_OUT_DIR,
+  type CodingChange,
+  type CodingChanges,
+  type CodingDiffStat,
+  type CodingOutput,
+  type CodingRepoCheck,
 } from '@alfred/contracts';
 
 const MAX_DIFF = 400_000;
 const MAX_CHANGE_BYTES = 20 * 1024 * 1024;
 const MAX_CHANGED_FILES = 500;
+/** The largest file handed to the owner (the artifact store's own limit). */
+const MAX_DELIVERABLE = 25 * 1024 * 1024;
+const MAX_OUTPUTS = 20;
+/** Never committed or published: the owner's deliverables, and what a task installs to do its work. */
+const EXCLUDE = `${CODING_OUT_DIR}/\nnode_modules/\n.venv/\n__pycache__/\n`;
+const IDENT = ['-c', 'user.name=Claude (via Alfred)', '-c', 'user.email=claude@alfred.invalid'];
 
 export class WorkspaceError extends Error {
   constructor(
@@ -23,7 +41,8 @@ export class WorkspaceError extends Error {
 }
 
 interface Meta {
-  repo: string;
+  /** null: a scratch task, a plain git directory with no remote. */
+  repo: string | null;
   base: string;
   baseSha: string;
   branch: string;
@@ -154,7 +173,7 @@ export class Workspaces {
   /** The task's worktree, created on its first turn from the latest `base` (default branch when null). */
   async prepare(
     taskId: string,
-    repo: string,
+    repo: string | null,
     base: string | null | undefined,
     branch: string,
   ): Promise<Meta & { dir: string }> {
@@ -164,6 +183,7 @@ export class Workspaces {
     if (known)
       throw new WorkspaceError('repo', 'this task’s workspace was cleaned up; start a new task');
 
+    if (repo === null) return this.scratch(taskId, dir, branch);
     const mirror = this.mirror(repo);
     await mkdir(join(this.o.root, 'repos'), { recursive: true });
     if (!existsSync(mirror)) {
@@ -191,11 +211,75 @@ export class Workspaces {
       })
     ).trim();
     await mkdir(join(this.o.root, 'tasks'), { recursive: true });
+    await mkdir(join(mirror, 'info'), { recursive: true });
+    await writeFile(join(mirror, 'info', 'exclude'), EXCLUDE); // shared by every worktree of this mirror
     await git(['worktree', 'add', '--quiet', '-B', branch, dir, baseSha], { cwd: mirror });
-    const meta = { repo, base: name, baseSha, branch };
+    return this.remember(taskId, dir, { repo, base: name, baseSha, branch });
+  }
+
+  /** A task with no repository: an empty git directory, so commits, diffs and delivery work as for any task. */
+  private async scratch(taskId: string, dir: string, branch: string) {
+    await mkdir(dir, { recursive: true });
+    await git(['init', '--quiet', '-b', 'main'], { cwd: dir });
+    await mkdir(join(dir, '.git', 'info'), { recursive: true });
+    await writeFile(join(dir, '.git', 'info', 'exclude'), EXCLUDE);
+    await git([...IDENT, 'commit', '--quiet', '--allow-empty', '--no-verify', '-m', 'Start'], {
+      cwd: dir,
+    });
+    const baseSha = (await git(['rev-parse', 'HEAD'], { cwd: dir })).trim();
+    await git(['checkout', '--quiet', '-B', branch], { cwd: dir });
+    return this.remember(taskId, dir, { repo: null, base: 'main', baseSha, branch });
+  }
+
+  private async remember(taskId: string, dir: string, meta: Meta) {
     await mkdir(join(this.o.root, 'meta'), { recursive: true });
     await writeFile(this.metaFile(taskId), JSON.stringify(meta));
     return { ...meta, dir };
+  }
+
+  /** The files Claude left in the output folder (regular files only, no links), for the end-of-turn result. */
+  async outputs(dir: string): Promise<CodingOutput[]> {
+    const found: CodingOutput[] = [];
+    const walk = async (rel: string, depth: number): Promise<void> => {
+      for (const e of await readdir(join(dir, rel), { withFileTypes: true }).catch(() => [])) {
+        if (found.length >= MAX_OUTPUTS) return;
+        const p = join(rel, e.name);
+        if (e.isDirectory() && depth < 4) await walk(p, depth + 1);
+        else if (e.isFile())
+          found.push({ path: p.split(sep).join('/'), sizeBytes: (await lstat(join(dir, p))).size });
+      }
+    };
+    await walk(CODING_OUT_DIR, 0);
+    return found.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  /**
+   * One file of a task, for the owner. The path is resolved through links and must stay inside the task directory
+   * (so a link to the runner's own credentials or sessions leads nowhere); git's own files are never handed out.
+   */
+  async file(taskId: string, path: string): Promise<{ path: string; data: Buffer }> {
+    const dir = this.dir(taskId);
+    if (!(await this.meta(taskId)) || !existsSync(dir))
+      throw new WorkspaceError('repo', 'no workspace for this task');
+    if (!path || path.includes('\0') || isAbsolute(path))
+      throw new WorkspaceError('repo', 'the path must be relative to the task directory');
+    const root = await realpath(dir);
+    const real = await realpath(join(root, path)).catch(() => {
+      throw new WorkspaceError('repo', `no such file: ${path}`);
+    });
+    const within = relative(root, real);
+    if (
+      !within ||
+      within.startsWith('..') ||
+      isAbsolute(within) ||
+      within.split(sep).includes('.git')
+    )
+      throw new WorkspaceError('repo', `${path} is not a file of this task`);
+    const st = await stat(real);
+    if (!st.isFile()) throw new WorkspaceError('repo', `${path} is not a file`);
+    if (st.size > MAX_DELIVERABLE)
+      throw new WorkspaceError('repo', `${path} is over the ${MAX_DELIVERABLE / 1048576} MB limit`);
+    return { path: within.split(sep).join('/'), data: await readFile(real) };
   }
 
   /** Commit whatever Claude left in the worktree, so the diff and a later pull request are exact. */
@@ -204,10 +288,7 @@ export class Workspaces {
       await git(['add', '-A'], { cwd: dir });
       await git(
         [
-          '-c',
-          'user.name=Claude (via Alfred)',
-          '-c',
-          'user.email=claude@alfred.invalid',
+          ...IDENT,
           'commit',
           '--quiet',
           '--no-verify',
@@ -290,7 +371,7 @@ export class Workspaces {
       const age = Date.now() - (await stat(dir)).mtimeMs;
       if (age < days * 86_400_000) continue;
       const meta = await this.meta(id);
-      if (meta)
+      if (meta?.repo)
         await git(['worktree', 'remove', '--force', dir], { cwd: this.mirror(meta.repo) }).catch(
           () => undefined,
         );

@@ -984,9 +984,11 @@ model CliCommand {
 /// turn of work (the first instruction, every follow-up) runs as a `coding.run` Task on its own one-slot queue.
 model CodingTask {
   id             String    @id @default(uuid()) @db.Uuid
-  /// OWNER/REPO on github.com
-  repo           String
+  /// OWNER/REPO on github.com; null for a scratch task (no repository: a document, a script, research).
+  repo           String?
   title          String
+  /// The owner asked for the finished files: they are queued to the owner's chat when a turn succeeds.
+  sendFiles      Boolean   @default(false)
   /// Branch the work started from (null until the runner resolved the repository's default branch).
   base           String?
   baseSha        String?

@@ -16,6 +16,8 @@ export interface CodingRunner {
   repos(): Promise<{ repos: CodingRepo[]; note?: string }>;
   /** Whether a clone would work. Throws when that cannot be found out. */
   check(repo: string, base?: string): Promise<CodingRepoCheck>;
+  /** One file of a task's directory (for the owner). Throws CodingRunnerError with a readable message if refused. */
+  file(taskId: string, path: string): Promise<{ path: string; data: Uint8Array }>;
 }
 
 export class CodingRunnerError extends Error {
@@ -107,6 +109,26 @@ export class HttpCodingRunner implements CodingRunner {
     if (!res.ok)
       throw new CodingRunnerError('refused', `the repository check failed (${res.status})`);
     return (await res.json()) as CodingRepoCheck;
+  }
+
+  async file(taskId: string, path: string): Promise<{ path: string; data: Uint8Array }> {
+    let res: Response;
+    try {
+      res = await fetch(
+        `${this.url.replace(/\/$/, '')}/v1/tasks/${taskId}/file?${new URLSearchParams({ path })}`,
+        { headers: this.headers(), signal: AbortSignal.timeout(60_000) },
+      );
+    } catch {
+      throw new CodingRunnerError('unavailable', 'the coding runner did not answer');
+    }
+    if (!res.ok) {
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new CodingRunnerError('refused', String(j.error ?? res.status));
+    }
+    return {
+      path: decodeURIComponent(res.headers.get('x-alfred-path') ?? path),
+      data: new Uint8Array(await res.arrayBuffer()),
+    };
   }
 
   async changes(taskId: string): Promise<CodingChanges> {

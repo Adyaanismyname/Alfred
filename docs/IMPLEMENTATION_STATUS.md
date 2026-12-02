@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: Claude Code coding agent (2026-12-02). Update this file at the end of every milestone._
+_Last updated: coding tasks without a repository, and files for the owner (2026-12-02). Update this file at the end of every milestone._
 
 Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ not started
 
@@ -87,6 +87,29 @@ request as too large, with no way to measure again. Now only an input clearly ov
 
 Verified: unit tests, build, lint, simulated benchmark (heavy day: 72 of 108 calls through, from 37). Not verified:
 either 20B against the real providers, or its answer quality.
+
+## Coding tasks: no repository, any repository, files to WhatsApp (2026-12-02; see [CODING.md](./CODING.md))
+
+✅ in tests (real git, Postgres, MCP, runner over HTTP; scripted Claude). 🟡 **Not run with a real Claude, a real GitHub
+token, WhatsApp, or the rebuilt runtime image.** Complaint: Claude Code "usually only works for the Alfred repo".
+
+- **Cause.** `coding_start` required a repository, so with nothing to name the model picked Alfred; the tool also said
+  "(your own code, Alfred, included)". Separately the read token's "Repository access" is the real limit on which
+  repositories exist for it (docs/CODING.md, "Finding repositories": it must be "All repositories").
+- **No repository.** `repo` is optional. Without it Claude works in an empty git directory (a scratch task). The
+  migration `20261202120000_coding_scratch_tasks` makes `coding_tasks.repo` nullable. Such a task has no pull request.
+- **Files for the owner.** Claude is told to put finished documents in `.alfred-out/` (git-excluded, so a repository
+  task's diff stays clean). The runner lists them at the end of each turn and serves one by path (`GET
+/v1/tasks/:id/file`): inside the task directory only, links resolved, no `.git`, 25 MB.
+  - `coding_start`/`coding_message` take `sendFiles`: the files are copied into the artifact store and ride on the
+    completion notice, which the WhatsApp channel follows with the files (same hold and quiet hours as the text).
+  - Otherwise the notice lists them and `coding_send_files` sends them on request (`coding_status` shows `files`).
+    Recipient is always the owner's chat; the store refuses executables.
+- **Guardrails unchanged:** no push credential near Claude, PRs need approval, the owner's own message must name
+  someone else's repository in full.
+- **Image:** python3 + venv added to `coding-runtime`.
+- **Tests:** 5 new (616 total). `queue.redis` priority test is flaky under full-suite load (passes alone, unchanged).
+- **Not done on purpose:** creating a brand-new GitHub repository from scratch work (needs a broader write token).
 
 ## Claude Code as a delegated coding agent (2026-12-02; see [CODING.md](./CODING.md))
 

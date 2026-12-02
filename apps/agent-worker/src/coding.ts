@@ -1,7 +1,12 @@
 import type { CodingStreamEvent, CodingTurnResult } from '@alfred/contracts';
 import type { Prisma, PrismaClient } from '@alfred/database';
-import type { NotificationService } from '@alfred/integrations';
-import { codingNotice, type CodingRunner, type CodingStatus } from '@alfred/integrations/coding';
+import type { ArtifactStore, NotificationService } from '@alfred/integrations';
+import {
+  codingNotice,
+  storeTaskFiles,
+  type CodingRunner,
+  type CodingStatus,
+} from '@alfred/integrations/coding';
 import type { Logger } from '@alfred/observability';
 import type { TaskHandler } from '@alfred/task-engine';
 
@@ -9,6 +14,8 @@ export interface CodingHandlerDeps {
   prisma: PrismaClient;
   runner: CodingRunner;
   notifications: Pick<NotificationService, 'notify'>;
+  /** Where finished files are kept until WhatsApp has sent them. */
+  artifacts: Pick<ArtifactStore, 'put'>;
   budgetUsd: number;
   maxTurns: number;
   timeoutMs: number;
@@ -51,13 +58,39 @@ export function createCodingHandler(d: CodingHandlerDeps): TaskHandler {
   /** One notice per turn task and outcome (`run` is the coding.run task: a resumed task gets new notices). */
   const notify = async (id: string, run: string, r?: CodingTurnResult | null) => {
     const t = await prisma.codingTask.findUniqueOrThrow({ where: { id } });
-    const n = codingNotice({ ...t, status: t.status as CodingStatus }, r);
+    // The owner asked for the files: copy what Claude left in its output folder into the file store now, and let the
+    // notice carry them (the WhatsApp channel sends them right after it, whenever it is released). A refused file is
+    // named in the notice; a failure here never costs the owner the notice itself.
+    const files =
+      t.sendFiles && t.status === 'completed' && r?.outputs?.length
+        ? await storeTaskFiles(
+            d.runner,
+            d.artifacts,
+            id,
+            r.outputs.map((o) => o.path),
+          ).catch((e) => {
+            d.log?.warn({ codingTaskId: id, err: String(e) }, 'could not store coding files');
+            return {
+              stored: [],
+              failed: [{ path: 'the files', error: 'Alfred could not copy them' }],
+            };
+          })
+        : null;
+    const n = codingNotice(
+      { ...t, status: t.status as CodingStatus },
+      r,
+      files ? { sent: files.stored.length, failed: files.failed } : undefined,
+    );
     await d.notifications.notify({
       kind: 'coding',
       dedupeKey: `coding:${id}:${run}:${t.status}`,
       title: n.title,
       body: n.body,
-      data: { codingTaskId: id, status: t.status },
+      data: {
+        codingTaskId: id,
+        status: t.status,
+        ...(files?.stored.length ? { attachmentIds: files.stored.map((f) => f.attachmentId) } : {}),
+      },
       urgent: false,
     });
   };

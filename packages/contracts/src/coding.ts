@@ -8,12 +8,20 @@ export const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 /** Whether the runner could clone a repository, asked of the remote before a task is queued. */
 export type CodingRepoCheck =
   { ok: true } | { ok: false; reason: 'not_accessible' | 'no_such_branch' };
+/**
+ * Where Claude puts finished documents for the owner, inside the task directory. Never committed (git-excluded), so a
+ * repository task's diff stays clean; the runner lists what is there at the end of each turn.
+ */
+export const CODING_OUT_DIR = '.alfred-out';
+/** Most files one delivery carries (WhatsApp sends them one by one). */
+export const CODING_MAX_DELIVERY = 10;
 /** Branches Alfred creates for a task; nothing else is ever written. */
 export const TASK_BRANCH_RE = /^claude\/[a-z0-9-]{1,60}$/;
 
 export interface CodingTurnRequest {
   taskId: string;
-  repo: string;
+  /** OWNER/REPO, or null: a scratch task in an empty directory (a document, a script, research; no repository). */
+  repo: string | null;
   /** Branch to start from on the first turn; the repository's default branch when omitted. */
   base?: string | null;
   branch: string;
@@ -36,6 +44,13 @@ export interface CodingDiffStat {
   insertions: number;
   deletions: number;
   list: Array<{ path: string; insertions: number; deletions: number }>;
+}
+
+/** A file Claude left in the task's output folder. */
+export interface CodingOutput {
+  /** Relative to the task directory. */
+  path: string;
+  sizeBytes: number;
 }
 
 export type CodingErrorKind = 'auth' | 'billing' | 'rate_limit' | 'other';
@@ -63,6 +78,8 @@ export interface CodingTurnResult {
   diff: string;
   diffTruncated: boolean;
   headSha: string;
+  /** Files in the output folder at the end of the turn (absent in results stored before this existed). */
+  outputs?: CodingOutput[];
 }
 
 /** One line of the runner's NDJSON stream for a turn. */

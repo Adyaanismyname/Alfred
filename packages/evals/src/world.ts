@@ -791,7 +791,10 @@ function tools(): ToolDef[] {
     },
     {
       name: 'coding_start',
-      input: obj({ repo: str, instructions: str }, ['repo', 'instructions']),
+      // repo is optional: without one Claude works in an empty scratch directory
+      input: obj({ repo: str, instructions: str, sendFiles: { type: 'boolean' } }, [
+        'instructions',
+      ]),
       output: obj({ taskId: str, status: str, branch: str }, ['taskId']),
       run: () => ({ taskId: 't-200', status: 'queued', branch: 'claude/rate-limit-login' }),
     },

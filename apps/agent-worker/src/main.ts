@@ -25,7 +25,7 @@ import {
   NOTIFY_SCHEDULE,
   wakeable,
 } from '@alfred/database';
-import { NotificationService } from '@alfred/integrations';
+import { ArtifactStore, NotificationService } from '@alfred/integrations';
 import { HttpCodingRunner } from '@alfred/integrations/coding';
 import { AcademicScheduler, Scheduler } from '@alfred/scheduler';
 import { McpToolClient } from '@alfred/mcp-client';
@@ -150,6 +150,7 @@ async function main() {
             prisma,
             runner: new HttpCodingRunner(coding.CODING_RUNNER_URL, coding.CODING_RUNNER_TOKEN!),
             notifications: new NotificationService(prisma, { defaultTimezone: env.USER_TIMEZONE }),
+            artifacts: new ArtifactStore(prisma),
             budgetUsd: coding.CODING_MAX_BUDGET_USD,
             maxTurns: coding.CODING_MAX_TURNS,
             timeoutMs: coding.CODING_TIMEOUT_MINUTES * 60_000,

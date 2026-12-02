@@ -88,6 +88,7 @@ export function createCodingRunnerServer(o: CodingRunnerOptions): Server {
         diff: d.diff,
         diffTruncated: d.truncated,
         headSha,
+        outputs: await o.workspaces.outputs(ws.dir),
       });
       // Never the prompt, the diff or Claude's text: repository content and instructions stay out of logs.
       o.log.info(
@@ -158,6 +159,23 @@ export function createCodingRunnerServer(o: CodingRunnerOptions): Server {
       );
       return;
     }
+    const file = /^\/v1\/tasks\/([0-9a-f-]{36})\/file$/.exec(url.pathname);
+    if (req.method === 'GET' && file?.[1] && UUID.test(file[1])) {
+      o.workspaces.file(file[1], url.searchParams.get('path') ?? '').then(
+        (f) =>
+          res
+            .writeHead(200, {
+              'content-type': 'application/octet-stream',
+              'x-alfred-path': encodeURIComponent(f.path),
+            })
+            .end(f.data),
+        (e) =>
+          json(res, e instanceof WorkspaceError ? 409 : 500, {
+            error: e instanceof WorkspaceError ? e.message : 'internal_error',
+          }),
+      );
+      return;
+    }
     const changes = /^\/v1\/tasks\/([0-9a-f-]{36})\/changes$/.exec(req.url ?? '');
     if (req.method === 'GET' && changes?.[1] && UUID.test(changes[1])) {
       o.workspaces.changes(changes[1]).then(
@@ -188,7 +206,7 @@ export function createCodingRunnerServer(o: CodingRunnerOptions): Server {
       // Re-checked here: this is the process that executes, whatever the caller validated.
       const ok =
         UUID.test(String(body.taskId)) &&
-        REPO_RE.test(String(body.repo)) &&
+        (body.repo === null || REPO_RE.test(String(body.repo))) &&
         TASK_BRANCH_RE.test(String(body.branch)) &&
         (body.base == null || /^[\w./-]{1,200}$/.test(String(body.base))) &&
         typeof body.prompt === 'string' &&

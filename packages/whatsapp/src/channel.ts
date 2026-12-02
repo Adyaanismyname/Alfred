@@ -137,15 +137,21 @@ export class WhatsAppChannel {
     return {
       name: 'whatsapp',
       send: async (n) => {
+        const e = {
+          kind: n.kind.startsWith('followup') ? ('followup' as const) : ('notification' as const),
+          refType: 'notification',
+          refId: n.id,
+        };
         await this.outbox.enqueueText(
           `notif:${n.id}`,
           n.title && n.title !== n.body ? `*${n.title}*\n${n.body}` : n.body,
-          {
-            kind: n.kind.startsWith('followup') ? 'followup' : 'notification',
-            refType: 'notification',
-            refId: n.id,
-          },
+          e,
         );
+        // Files stored for this notice (a finished coding task's documents) follow it, however long it was held.
+        const files = (n.data as { attachmentIds?: unknown } | null)?.attachmentIds;
+        if (Array.isArray(files))
+          for (const id of files.filter((x): x is string => typeof x === 'string').slice(0, 10))
+            await this.outbox.enqueueFile(`notif:${n.id}:file:${id}`, id, undefined, e);
       },
     };
   }

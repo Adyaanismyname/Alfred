@@ -307,12 +307,17 @@ export const utilityDefs: ToolDef[] = [
 export const codingDefs: ToolDef[] = [
   internal(
     'coding_start',
-    "Delegate a software task to Claude Code (a coding agent) on a GitHub repository: investigate a failure, implement a feature, review code. It works in the background in its own branch and copy of the repo, and the owner gets a WhatsApp message when it is done. Pass the owner's request and any context you have; don't do the engineering yourself. Follow-ups to the same work go to coding_message, not a new task.",
+    "Delegate work to Claude Code (a coding agent): on a GitHub repository (investigate a failure, implement a feature, review code) or with NO repository at all (write a document, report, script or spreadsheet, research or analyse something; leave repo out). It works in the background in its own copy and the owner gets a WhatsApp message when it is done; set sendFiles when they want the finished file(s) on WhatsApp. Pass the owner's request and any context you have; don't do the engineering yourself. Follow-ups to the same work go to coding_message, not a new task.",
     { timeoutMs: 30_000 },
   ),
   read(
     'coding_status',
-    "Coding tasks: without taskId, the recent ones plus the GitHub repositories Claude can work on (repoQuery filters them by name or description, e.g. 'portfolio'); with taskId, everything about one: progress, Claude's report with test results checked against what really ran, changed files, cost, pull request, headSha.",
+    "Coding tasks: without taskId, the recent ones plus the GitHub repositories Claude can work on (repoQuery filters them by name or description, e.g. 'portfolio'); with taskId, everything about one: progress, Claude's report with test results checked against what really ran, changed files, finished files for the owner, cost, pull request, headSha.",
+  ),
+  internal(
+    'coding_send_files',
+    "Send a coding task's finished files (documents, PDFs, spreadsheets, images; listed in coding_status files) to the owner's own WhatsApp chat, never anyone else. Reports per file whether WhatsApp accepted it.",
+    { timeoutMs: 90_000 },
   ),
   internal(
     'coding_message',

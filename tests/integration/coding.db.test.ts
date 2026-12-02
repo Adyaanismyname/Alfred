@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgresNonceStore, type PrismaClient } from '@alfred/database';
-import { NotificationDispatcher, NotificationService } from '@alfred/integrations';
+import { ArtifactStore, NotificationDispatcher, NotificationService } from '@alfred/integrations';
 import { GitHubRepos, HttpCodingRunner } from '@alfred/integrations/coding';
 import { McpToolClient } from '@alfred/mcp-client';
 import { createLogger } from '@alfred/observability';
@@ -247,6 +247,7 @@ dbDescribe(
           }),
           repos: allowed,
           timezone: 'Asia/Karachi',
+          artifacts: new ArtifactStore(prisma),
         },
       });
       await new Promise<void>((r) => mcp.http.listen(0, '127.0.0.1', () => r()));
@@ -263,6 +264,7 @@ dbDescribe(
             prisma,
             runner,
             notifications: new NotificationService(prisma),
+            artifacts: new ArtifactStore(prisma),
             budgetUsd: 2,
             maxTurns: 40,
             timeoutMs: 60_000,
@@ -710,6 +712,43 @@ dbDescribe(
         expect(await sent()).toEqual(['reply', 'notification']);
       });
 
+      it('a notice that carries files sends them right after its text, once', async () => {
+        const a = await new ArtifactStore(prisma).put({
+          direction: 'OUT',
+          source: 'generated',
+          filename: 'r.md',
+          mimeType: 'text/markdown',
+          data: Buffer.from('# r'),
+        });
+        const channel = new WhatsAppChannel(
+          {
+            prisma,
+            transport: new FakeTransport(),
+            runs: new RunService(prisma, tasks),
+            approvals: new ApprovalService(prisma, tasks, { secret: SECRET }),
+          },
+          { owner: `+${OWNER}`, quietMs: 0 },
+          OWNER,
+        );
+        const dispatcher = new NotificationDispatcher(prisma, [channel.notificationChannel()]);
+        await new NotificationService(prisma).notify({
+          kind: 'coding',
+          dedupeKey: 'files-1',
+          title: 'Claude finished: r',
+          body: 'Done.',
+          urgent: false,
+          data: { attachmentIds: [a.id] },
+        });
+        await dispatcher.tick();
+        await dispatcher.tick();
+        const rows = await prisma.channelOutbound.findMany({ orderBy: { createdAt: 'asc' } });
+        expect(rows.map((r) => [r.attachmentId, r.recipient])).toEqual([
+          [null, null],
+          [a.id, null], // the owner's own chat, never anyone else
+        ]);
+        expect(rows[0]!.text).toContain('Claude finished: r');
+      });
+
       it('holds only coding notices, and not for ever', async () => {
         const { dispatcher } = await delegate({ report: report('All good.') });
         await new NotificationService(prisma).notify({
@@ -728,6 +767,110 @@ dbDescribe(
         await dispatcher.tick();
         expect(await sent()).toEqual(['notification', 'notification']);
       });
+    });
+
+    it('a task with no repository: Claude writes a document and the owner receives it with the completion message', async () => {
+      turns = [
+        {
+          write: {
+            '.alfred-out/report.md': '# Q3 report\n',
+            '.alfred-out/figures.csv': 'a,b\n1,2\n',
+            'build.py': 'print(1)\n',
+          },
+          report: report('Wrote the report.'),
+        },
+      ];
+      const started = await call('coding_start', {
+        instructions: 'Write me a Q3 report',
+        sendFiles: true,
+      });
+      expect(started.isError).toBe(false);
+      expect(started.data).toMatchObject({ repo: null, status: 'queued' });
+      expect(started.data.note).toContain('no repository');
+      const id = started.data.taskId as string;
+      // a base branch means nothing without a repository
+      expect((await call('coding_start', { instructions: 'x', base: 'dev' })).data.message).toMatch(
+        /only applies to a repository/,
+      );
+
+      expect(await work(id)).toBe('ran');
+      const t = await row(id);
+      expect(t).toMatchObject({ status: 'completed', repo: null, base: 'main', sendFiles: true });
+
+      const n = await prisma.notification.findFirstOrThrow({ where: { kind: 'coding' } });
+      expect(n.body).toContain('No repository (scratch work)');
+      expect(n.body).toContain('Files: figures.csv (1 kB), report.md (1 kB).');
+      expect(n.body).toContain('Sending them to you now.');
+      expect(n.body).not.toContain('pull request');
+      const ids = (n.data as { attachmentIds: string[] }).attachmentIds;
+      const stored = await prisma.attachment.findMany({
+        where: { id: { in: ids } },
+        orderBy: { filename: 'asc' },
+      });
+      expect(stored.map((a) => [a.filename, a.direction, a.mimeType])).toEqual([
+        ['figures.csv', 'OUT', 'text/csv'],
+        ['report.md', 'OUT', 'text/markdown'],
+      ]);
+      expect(Buffer.from(stored[1]!.data).toString()).toBe('# Q3 report\n');
+
+      const st = (await call('coding_status', { taskId: id })).data.task;
+      expect(st).toMatchObject({
+        repo: null,
+        files: [
+          { path: '.alfred-out/figures.csv', sizeBytes: 8 },
+          { path: '.alfred-out/report.md', sizeBytes: 12 },
+        ],
+        changes: { files: 1, paths: ['build.py'] }, // the documents are not part of the work
+      });
+      // no repository, no pull request
+      const args = { taskId: id, repo: 'me/demo', headSha: t.headSha, title: 'x' };
+      expect(
+        (await call('coding_create_pr', args, { grant: grantFor(args) })).data.message,
+      ).toMatch(/no repository/);
+    });
+
+    it('files that were not asked for are listed and sent on request; only files of the task can be sent', async () => {
+      turns = [{ write: { '.alfred-out/summary.txt': 'hello\n' }, report: report('Done.') }];
+      const id = (await call('coding_start', { instructions: 'summarise it' })).data.taskId;
+      await work(id);
+      const n = await prisma.notification.findFirstOrThrow({ where: { kind: 'coding' } });
+      expect(n.body).toContain('Files: summary.txt (1 kB).');
+      expect(n.body).toContain('Ask me to send the file and I will.');
+      expect((n.data as { attachmentIds?: string[] }).attachmentIds).toBeUndefined();
+      expect(await prisma.attachment.count()).toBe(0); // nothing is copied until it is wanted
+
+      const sent = await call('coding_send_files', { taskId: id, caption: 'here you go' });
+      expect(sent.isError).toBe(false);
+      // WhatsApp is not linked in this test: queued, and said so rather than claimed as sent
+      expect(sent.data).toMatchObject({
+        ok: true,
+        files: [{ path: '.alfred-out/summary.txt', filename: 'summary.txt', status: 'queued' }],
+      });
+      const out = await prisma.channelOutbound.findMany({ where: { attachmentId: { not: null } } });
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatchObject({ text: 'here you go', recipient: null, status: 'PENDING' });
+
+      // a path outside the task, git internals and a missing file are refused per file, nothing else is sent
+      const bad = await call('coding_send_files', {
+        taskId: id,
+        paths: [`../../meta/${id}.json`, '.git/config', 'nope.pdf'],
+      });
+      expect(bad.data.ok).toBe(false);
+      expect(bad.data.files.map((f: { status: string }) => f.status)).toEqual([
+        'failed',
+        'failed',
+        'failed',
+      ]);
+      expect(await prisma.channelOutbound.count({ where: { attachmentId: { not: null } } })).toBe(
+        1,
+      );
+      // a task with nothing to send says so
+      turns = [{ report: report('Looked, nothing to hand over.') }];
+      const none = (await call('coding_start', { instructions: 'think' })).data.taskId;
+      await work(none);
+      expect((await call('coding_send_files', { taskId: none })).data.message).toMatch(
+        /no file for the owner/,
+      );
     });
 
     it('limits, sign-in failures and refused repositories are reported as what they are', async () => {
