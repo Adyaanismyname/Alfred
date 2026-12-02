@@ -5,6 +5,9 @@
 
 /** OWNER/REPO on github.com. */
 export const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+/** Whether the runner could clone a repository, asked of the remote before a task is queued. */
+export type CodingRepoCheck =
+  { ok: true } | { ok: false; reason: 'not_accessible' | 'no_such_branch' };
 /** Branches Alfred creates for a task; nothing else is ever written. */
 export const TASK_BRANCH_RE = /^claude\/[a-z0-9-]{1,60}$/;
 

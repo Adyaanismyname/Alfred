@@ -308,11 +308,11 @@ export const codingDefs: ToolDef[] = [
   internal(
     'coding_start',
     "Delegate a software task to Claude Code (a coding agent) on a GitHub repository: investigate a failure, implement a feature, review code. It works in the background in its own branch and copy of the repo, and the owner gets a WhatsApp message when it is done. Pass the owner's request and any context you have; don't do the engineering yourself. Follow-ups to the same work go to coding_message, not a new task.",
-    { timeoutMs: 20_000 },
+    { timeoutMs: 30_000 },
   ),
   read(
     'coding_status',
-    "Coding tasks: without taskId, the recent ones plus the GitHub repositories Claude can work on (repoQuery finds one by name, e.g. the owner's 'portfolio repo' -> OWNER/REPO for coding_start); with taskId, everything about one: progress, Claude's report with test results checked against what really ran, changed files, cost, pull request, headSha.",
+    "Coding tasks: without taskId, the recent ones plus the GitHub repositories Claude can work on (repoQuery filters them by name or description, e.g. 'portfolio'); with taskId, everything about one: progress, Claude's report with test results checked against what really ran, changed files, cost, pull request, headSha.",
   ),
   internal(
     'coding_message',

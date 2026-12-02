@@ -13,6 +13,7 @@ import {
 import { CODING_TASK, type TaskService } from '@alfred/task-engine';
 import { formatLocal } from '@alfred/toolkit';
 import { defineTool, ToolInputError, type ServerDeps } from '../define-tool.js';
+import { resolveRepo } from './repo-resolve.js';
 
 export interface CodingToolDeps {
   prisma: PrismaClient;
@@ -20,7 +21,7 @@ export interface CodingToolDeps {
   runner: CodingRunner;
   /** Opens pull requests. Absent: coding_create_pr explains how to enable it. */
   github?: GitHubRepos;
-  /** OWNER/REPO allowed for delegation; empty = any the runner's token can clone (found with coding_status). */
+  /** Repositories allowed for delegation; empty = the runner's token's, plus any the owner names in full. */
   repos: string[];
   timezone: string;
 }
@@ -164,6 +165,20 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
     }
   };
 
+  /** Whether the owner wrote this full name in the conversation behind the call (`<runId>:<toolCallId>`). */
+  const ownerNamed = async (key: string, repo: string) => {
+    const runId = z.uuid().safeParse(key.split(':')[0]).data;
+    if (!runId) return false;
+    const said = await prisma.message.findMany({
+      where: { role: 'USER', conversation: { runs: { some: { id: runId } } } },
+      orderBy: { seq: 'desc' },
+      take: 10,
+      select: { content: true },
+    });
+    const whole = new RegExp(`(?<![\\w-])${repo.replace(/\./g, '\\.')}(?![\\w-])`, 'i');
+    return said.some((m) => whole.test(m.content));
+  };
+
   /** Start a turn of the task's session: queue a coding.run task on the coding queue. */
   const startTurn = async (taskId: string, key: string, correlationId: string) => {
     const { task } = await c.tasks.create({
@@ -180,7 +195,14 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
     name: 'coding_start',
     title: 'Start a coding task',
     input: z.object({
-      repo: z.string().regex(REPO_RE).describe('OWNER/REPO on GitHub'),
+      repo: z
+        .string()
+        .trim()
+        .min(1)
+        .max(140)
+        .describe(
+          'the project name as the owner said it (your own code, Alfred, included) or a full name from coding_status; it is looked up, so never add an account name you do not know',
+        ),
       instructions: z
         .string()
         .min(1)
@@ -202,12 +224,18 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
       note: z.string(),
     }),
     handler: async (a, ctx) => {
-      if (c.repos.length && !c.repos.some((r) => r.toLowerCase() === a.repo.toLowerCase()))
-        throw new ToolInputError(
-          `${a.repo} is not one of the repositories Alfred may work on (${c.repos.join(', ')})`,
-        );
       const key = ctx.idempotencyKey ?? randomUUID();
       const existing = await prisma.codingTask.findUnique({ where: { idempotencyKey: key } });
+      // nothing is created or queued for a repository that has not been verified
+      const repo =
+        existing?.repo ??
+        (await resolveRepo({
+          requested: a.repo,
+          base: a.base,
+          allowed: c.repos,
+          runner: c.runner,
+          ownerNamed: (r) => ownerNamed(key, r),
+        }));
       const title = a.title ?? clip(a.instructions.split('\n')[0]!.trim(), 80);
       const id = existing?.id ?? randomUUID();
       const t =
@@ -215,7 +243,7 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
         (await prisma.codingTask.create({
           data: {
             id,
-            repo: a.repo,
+            repo,
             title,
             base: a.base ?? null,
             branch: `claude/${slug(title)}-${id.slice(0, 8)}`,
@@ -255,7 +283,7 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
       repos: z
         .array(
           z.object({
-            repo: z.string().describe('OWNER/REPO for coding_start'),
+            repo: z.string().describe('full name; coding_start accepts it as is'),
             private: z.boolean().nullable(),
             description: z.string(),
           }),

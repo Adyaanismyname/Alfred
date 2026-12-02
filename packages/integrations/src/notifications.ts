@@ -133,6 +133,24 @@ export class NotificationService {
   }
 }
 
+/**
+ * A coding notice must not overtake the reply that announces its task: it is held while a run that started or steered
+ * a coding task is still working, or has ended with its reply not yet queued. Never longer than 15 minutes.
+ * shortcut: any such run holds any coding notice (single owner); tie notices to their run if that ever delays one.
+ */
+const HELD = Prisma.sql`(
+  n.kind = 'coding' AND n."createdAt" > now() - interval '15 minutes' AND EXISTS (
+    SELECT 1 FROM tool_calls c JOIN agent_runs r ON r.id = c."runId"
+    WHERE c.tool IN ('coding_start', 'coding_message') AND c."createdAt" > now() - interval '1 day'
+      AND (r.status IN ('QUEUED', 'RUNNING') OR (
+        r.status IN ('SUCCEEDED', 'FAILED', 'RECONCILIATION_REQUIRED')
+        AND r.origin IN ('whatsapp', 'scheduler', 'system')
+        AND r."updatedAt" > now() - interval '15 minutes'
+        AND NOT EXISTS (
+          SELECT 1 FROM channel_outbound o WHERE o."dedupeKey" IN (
+            'run:' || r.id::text || ':' || r.status::text,
+            'run:' || r.id::text || ':' || r.status::text || '#1'))))))`;
+
 export interface NotificationChannel {
   readonly name: string;
   send(n: { id: string; kind: string; title: string; body: string; data: unknown }): Promise<void>;
@@ -159,10 +177,10 @@ export class NotificationDispatcher {
     const max = this.o.maxAttempts ?? 5;
     return this.prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id::text AS id FROM notifications
-        WHERE status = 'PENDING' AND "availableAt" <= now()
-        ORDER BY "availableAt" LIMIT ${this.o.batch ?? 20}
-        FOR UPDATE SKIP LOCKED`;
+        SELECT n.id::text AS id FROM notifications n
+        WHERE n.status = 'PENDING' AND n."availableAt" <= now() AND NOT ${HELD}
+        ORDER BY n."availableAt" LIMIT ${this.o.batch ?? 20}
+        FOR UPDATE OF n SKIP LOCKED`;
       let delivered = 0;
       for (const { id } of rows) {
         const n = await tx.notification.findUniqueOrThrow({ where: { id } });
@@ -205,17 +223,20 @@ export class NotificationDispatcher {
     });
   }
 
-  /** When the next pending notification may go out (quiet hours, retry backoff), or null. */
+  /**
+   * When the next pending notification may go out (quiet hours, retry backoff, the end of a hold), or null. A held
+   * one is normally released earlier by wake(), when the reply it waits for is queued.
+   */
   async nextDueAt(): Promise<Date | null> {
-    const n = await this.prisma.notification.findFirst({
-      where: { status: 'PENDING' },
-      orderBy: { availableAt: 'asc' },
-      select: { availableAt: true },
-    });
-    return n?.availableAt ?? null;
+    const [row] = await this.prisma.$queryRaw<Array<{ at: Date | null }>>`
+      SELECT min(CASE WHEN ${HELD}
+                 THEN greatest(n."availableAt", n."createdAt" + interval '15 minutes')
+                 ELSE n."availableAt" END) AS at
+      FROM notifications n WHERE n.status = 'PENDING'`;
+    return row?.at ?? null;
   }
 
-  /** A notification was created (NOTIFY `alfred_notifications`). */
+  /** A notification was created, or a reply one may be waiting for was queued. */
   wake() {
     this.w?.wake();
   }

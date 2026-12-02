@@ -17,6 +17,25 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
 
+## Entrim provider (2026-12-01; see [PROVIDERS.md](./PROVIDERS.md))
+
+✅ in tests with a fake endpoint, 🟡 **never called with a real key**. Optional paid GPT-OSS-120B route, off unless
+enabled, consented to and `LLM_FREE_ONLY=false`. Next: `pnpm eval:providers` with the key, then the Dokploy variables.
+
+2026-12-02: the owner's key does **not** list `openai/gpt-oss-120b` (only DeepSeek V4.1 Flash, GLM 5.3 and 5.3 Flash, Qwen 3.8 27B,
+an embedding model), so Entrim is to be used on another model without Groq (PROVIDERS.md). Voice notes can go through
+Cloudflare Whisper (`CLOUDFLARE_STT_MODEL`): ✅ unit-tested with a fake fetch, 🟡 never called for real.
+
+## Coding tasks: repository check and message order (2026-12-01; see [CODING.md](./CODING.md))
+
+✅ in tests, 🟡 not run in production or with a real model. Incident: `coding_start` queued the repository `your/repo`
+(not found anywhere in this repository's code or history before the fix), it failed at clone, and the failure notice
+reached the owner before "queued". Now names are resolved and verified (`git ls-remote`) before anything is queued, and
+a coding notice waits for the reply that announced its task. Production records (`scripts/coding-incident.sql`,
+2026-12-01): `gpt-oss-120b` (Groq) loaded only `coding_start`; the next call fell back to `gpt-oss-20b` (Groq, 120b
+at capacity), which sent `your/repo`; the notice was sent 0.14 s before the run finished. The name was in no system,
+user or earlier conversation message.
+
 ## A backup Cloudflare account (2026-11-30; see [PROVIDERS.md](./PROVIDERS.md))
 
 Optional `CLOUDFLARE_BACKUP_ACCOUNT_ID` / `_API_TOKEN`: routes after the first account's, with its own neuron count and

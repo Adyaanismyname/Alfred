@@ -18,7 +18,7 @@ import { describeApproval } from './approval-text.js';
 import { authorize, canonicalId, type AuthConfig } from './identity.js';
 import { matchApprovalIntent, type Scope } from './intent.js';
 import { extractDocument } from './media/extract.js';
-import type { GroqMedia } from './media/groq.js';
+import type { Media } from './media/groq.js';
 import type { OwnerChat } from './owner-chat.js';
 import type { Outbox, SentIds } from './outbox.js';
 import type { InboundMessage, WhatsAppTransport } from './types.js';
@@ -45,7 +45,7 @@ export interface InboxDeps {
   outbox: Outbox;
   runs: RunService;
   approvals: ApprovalService;
-  media?: GroqMedia;
+  media?: Media;
   sentIds: SentIds;
   ownerChat: OwnerChat;
   log?: Logger;

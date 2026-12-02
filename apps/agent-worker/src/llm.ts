@@ -1,12 +1,14 @@
 // Composition root for inference: which providers exist, in what order, each behind its own gate.
 // A new OpenAI-compatible provider is one more entry in PROVIDERS; the agent loop never learns about it.
 import type { z } from 'zod';
-import type { cloudflareEnv, groqEnv, llmRoutingEnv } from '@alfred/config';
+import type { cloudflareEnv, entrimEnv, groqEnv, llmRoutingEnv } from '@alfred/config';
 import {
   cloudflareProvider,
+  entrimConfig,
   FailoverProvider,
   GatedProvider,
   NeuronBudgetProvider,
+  OpenAiCompatibleProvider,
   RateLimitGate,
   RetryingProvider,
   type GateOptions,
@@ -21,6 +23,7 @@ import type { Logger } from '@alfred/observability';
 
 export type LlmEnv = z.infer<typeof groqEnv> &
   z.infer<typeof cloudflareEnv> &
+  z.infer<typeof entrimEnv> &
   z.infer<typeof llmRoutingEnv> & { LLM_BACKGROUND_RESERVE: number };
 
 export interface LlmDeps {
@@ -232,6 +235,48 @@ function cloudflareRoutes(env: LlmEnv, d: LlmDeps): Route[] {
   });
 }
 
+/** One paid route. No allowance is tracked here: prepaid credits and Entrim's spending limit are the cap. */
+function entrimRoutes(env: LlmEnv, d: LlmDeps): Route[] {
+  if (!env.ENTRIM_ENABLED) {
+    d.log.warn('entrim is listed as a provider but ENTRIM_ENABLED is not true: skipped');
+    return [];
+  }
+  if (!env.ENTRIM_ALLOW_PRIVATE_DATA) {
+    d.log.warn(
+      'entrim is NOT used: requests carry your chat history, memory, mail and LMS data. Set ENTRIM_ALLOW_PRIVATE_DATA=true to allow sending them to Entrim',
+    );
+    return [];
+  }
+  if (env.LLM_FREE_ONLY)
+    throw new Error(
+      'Entrim bills per token: set LLM_FREE_ONLY=false to allow it, or ENTRIM_ENABLED=false',
+    );
+  const need = <K extends keyof LlmEnv>(k: K) => {
+    const v = env[k];
+    if (v === undefined || v === '') throw new Error(`ENTRIM_ENABLED=true needs ${String(k)}`);
+    return v as NonNullable<LlmEnv[K]>;
+  };
+  const model = need('ENTRIM_MODEL');
+  const entrim = new OpenAiCompatibleProvider(
+    entrimConfig({
+      baseUrl: env.ENTRIM_BASE_URL,
+      apiKey: need('ENTRIM_API_KEY'),
+      model,
+      pricing: {
+        inputPerMTokUsd: need('ENTRIM_PRICE_INPUT_PER_MTOK'),
+        outputPerMTokUsd: need('ENTRIM_PRICE_OUTPUT_PER_MTOK'),
+      },
+      timeoutMs: env.ENTRIM_REQUEST_TIMEOUT_MS,
+      fetch: d.fetch,
+    }),
+  );
+  return [
+    perModel('entrim', entrim, () => model, env, d, {
+      expectedLatencyMs: env.ENTRIM_EXPECTED_LATENCY_MS,
+    }),
+  ];
+}
+
 export async function buildLlm(env: LlmEnv, d: LlmDeps) {
   const order = [
     ...new Set(
@@ -267,6 +312,7 @@ export async function buildLlm(env: LlmEnv, d: LlmDeps) {
   const PROVIDERS: Record<string, () => Route[]> = {
     groq: () => [main.route, ...(spare ? [spare.route] : [])],
     cloudflare: () => cloudflareRoutes(env, d),
+    entrim: () => entrimRoutes(env, d),
   };
   const routes = order.flatMap((name) => {
     const make = PROVIDERS[name];
@@ -278,6 +324,8 @@ export async function buildLlm(env: LlmEnv, d: LlmDeps) {
   });
   if (env.CLOUDFLARE_ENABLED && !order.includes('cloudflare'))
     d.log.warn('CLOUDFLARE_ENABLED=true but no LLM_PROVIDER_* setting names cloudflare');
+  if (env.ENTRIM_ENABLED && !order.includes('entrim'))
+    d.log.warn('ENTRIM_ENABLED=true but no LLM_PROVIDER_* setting names entrim');
   if (!routes.length) throw new Error('no usable inference provider: see the warnings above');
 
   // Refuse to start on a model Groq does not list. If Groq itself is unreachable, start anyway when another

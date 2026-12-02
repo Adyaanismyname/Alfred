@@ -2,7 +2,12 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { CodingChange, CodingChanges, CodingDiffStat } from '@alfred/contracts';
+import type {
+  CodingChange,
+  CodingChanges,
+  CodingDiffStat,
+  CodingRepoCheck,
+} from '@alfred/contracts';
 
 const MAX_DIFF = 400_000;
 const MAX_CHANGE_BYTES = 20 * 1024 * 1024;
@@ -107,6 +112,24 @@ export class Workspaces {
     } catch {
       return null;
     }
+  }
+
+  /** Whether a clone with the read token would work, asked of the remote without cloning anything. */
+  async check(repo: string, base?: string): Promise<CodingRepoCheck> {
+    let heads: string;
+    try {
+      heads = await git(
+        ['ls-remote', '--heads', this.o.remote(repo), ...(base ? [`refs/heads/${base}`] : [])],
+        { env: this.auth(), timeoutMs: 8000 },
+      );
+    } catch (e) {
+      // a definite refusal; anything else (network, timeout) stays an error: unknown is not "no"
+      const refused =
+        /not found|does not appear to be a git repository|authentication failed|could not read username|returned error: 40[134]/i;
+      if (refused.test(String(e))) return { ok: false, reason: 'not_accessible' };
+      throw e;
+    }
+    return base && !heads.trim() ? { ok: false, reason: 'no_such_branch' } : { ok: true };
   }
 
   /** Refuse work before the disk fills up, rather than in the middle of a test run. */

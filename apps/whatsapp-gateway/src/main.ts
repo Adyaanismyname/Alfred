@@ -1,5 +1,12 @@
 import { createServer } from 'node:http';
-import { approvalEnv, baseEnv, databaseEnv, parseEnv, whatsappEnv } from '@alfred/config';
+import {
+  approvalEnv,
+  baseEnv,
+  cloudflareEnv,
+  databaseEnv,
+  parseEnv,
+  whatsappEnv,
+} from '@alfred/config';
 import {
   createPrisma,
   listen,
@@ -14,7 +21,9 @@ import { ApprovalService, RunService, TaskService } from '@alfred/task-engine';
 import {
   BaileysTransport,
   canonicalId,
+  CloudflareMedia,
   GroqMedia,
+  type Media,
   parseAllowlist,
   WahaTransport,
   WhatsAppChannel,
@@ -22,7 +31,19 @@ import {
 } from '@alfred/whatsapp';
 
 const env = parseEnv(
-  baseEnv.extend(databaseEnv.shape).extend(approvalEnv.shape).extend(whatsappEnv.shape),
+  baseEnv
+    .extend(databaseEnv.shape)
+    .extend(approvalEnv.shape)
+    .extend(whatsappEnv.shape)
+    .extend(
+      cloudflareEnv.pick({
+        CLOUDFLARE_ACCOUNT_ID: true,
+        CLOUDFLARE_API_TOKEN: true,
+        CLOUDFLARE_ALLOW_PRIVATE_DATA: true,
+        CLOUDFLARE_STT_MODEL: true,
+        CLOUDFLARE_REQUEST_TIMEOUT_MS: true,
+      }).shape,
+    ),
 );
 const log = createLogger({ service: 'whatsapp', level: env.LOG_LEVEL });
 
@@ -61,16 +82,30 @@ async function main() {
     approvalTtlMs: env.APPROVAL_TTL_HOURS * 3600_000,
     grantTtlMs: env.APPROVAL_GRANT_TTL_MINUTES * 60_000,
   });
-  const media = env.GROQ_API_KEY
-    ? new GroqMedia({
-        apiKey: env.GROQ_API_KEY,
-        sttModel: env.GROQ_STT_MODEL,
-        sttLanguage: env.GROQ_STT_LANGUAGE,
-        ttsModel: env.GROQ_TTS_MODEL,
-        ttsVoice: env.GROQ_TTS_VOICE,
-        visionModel: env.GROQ_VISION_MODEL,
-      })
-    : undefined;
+  // Voice notes are your audio: Cloudflare gets them only with the same consent as chat data.
+  if (env.CLOUDFLARE_STT_MODEL && !env.CLOUDFLARE_ALLOW_PRIVATE_DATA)
+    log.warn('CLOUDFLARE_STT_MODEL is set but CLOUDFLARE_ALLOW_PRIVATE_DATA is not true: not used');
+  const media: Media | undefined =
+    env.CLOUDFLARE_STT_MODEL &&
+    env.CLOUDFLARE_ALLOW_PRIVATE_DATA &&
+    env.CLOUDFLARE_ACCOUNT_ID &&
+    env.CLOUDFLARE_API_TOKEN
+      ? new CloudflareMedia({
+          accountId: env.CLOUDFLARE_ACCOUNT_ID,
+          apiToken: env.CLOUDFLARE_API_TOKEN,
+          sttModel: env.CLOUDFLARE_STT_MODEL,
+          timeoutMs: env.CLOUDFLARE_REQUEST_TIMEOUT_MS,
+        })
+      : env.GROQ_API_KEY
+        ? new GroqMedia({
+            apiKey: env.GROQ_API_KEY,
+            sttModel: env.GROQ_STT_MODEL,
+            sttLanguage: env.GROQ_STT_LANGUAGE,
+            ttsModel: env.GROQ_TTS_MODEL,
+            ttsVoice: env.GROQ_TTS_VOICE,
+            visionModel: env.GROQ_VISION_MODEL,
+          })
+        : undefined;
   log.info(
     {
       stt: media?.canTranscribe ?? false,
@@ -158,12 +193,12 @@ async function main() {
   const wakeups = listen(
     env.DATABASE_URL,
     [NOTIFY_RUNS, NOTIFY_NOTIFICATIONS, NOTIFY_OUTBOUND],
-    (ch) =>
-      ch === NOTIFY_RUNS
-        ? channel.settler.wake()
-        : ch === NOTIFY_NOTIFICATIONS
-          ? dispatcher.wake()
-          : channel.outbox.kick(),
+    (ch) => {
+      if (ch === NOTIFY_RUNS) channel.settler.wake();
+      else if (ch === NOTIFY_OUTBOUND) channel.outbox.kick();
+      // new notifications, and held ones whose run has now settled or had its reply queued
+      dispatcher.wake();
+    },
     (e) => log.warn({ err: String(e) }, 'LISTEN failed; reconnecting'),
   );
   log.info(

@@ -39,6 +39,11 @@ const env = (over: Partial<LlmEnv> = {}): LlmEnv => ({
   CLOUDFLARE_DAILY_NEURON_BUDGET: 9000,
   CLOUDFLARE_LARGE_MODEL_SHARE: 0.5,
   CLOUDFLARE_REQUEST_TIMEOUT_MS: 1000,
+  ENTRIM_ENABLED: false,
+  ENTRIM_ALLOW_PRIVATE_DATA: false,
+  ENTRIM_BASE_URL: 'https://entrim.test/v1',
+  ENTRIM_REQUEST_TIMEOUT_MS: 1000,
+  ENTRIM_EXPECTED_LATENCY_MS: 3000,
   ...over,
 });
 const groq = (list: () => Promise<{ data: Array<{ id: string }> }>): GroqLike => ({
@@ -192,5 +197,97 @@ describe('provider configuration', () => {
     const down = () => deps(groq(async () => Promise.reject(new Error('down'))));
     expect(await names(env(), down())).toHaveLength(2);
     await expect(names(env({ CLOUDFLARE_ENABLED: false }), down())).rejects.toThrow();
+  });
+});
+
+describe('Entrim (paid)', () => {
+  const on: Partial<LlmEnv> = {
+    LLM_PROVIDER_PRIMARY: 'entrim',
+    LLM_PROVIDER_FALLBACKS: 'groq,cloudflare',
+    LLM_FREE_ONLY: false,
+    ENTRIM_ENABLED: true,
+    ENTRIM_ALLOW_PRIVATE_DATA: true,
+    ENTRIM_API_KEY: 'ek',
+    ENTRIM_MODEL: 'e-model',
+    ENTRIM_PRICE_INPUT_PER_MTOK: 1,
+    ENTRIM_PRICE_OUTPUT_PER_MTOK: 10,
+  };
+  const ask = {
+    profile: 'chat' as const,
+    messages: [{ role: 'user' as const, content: 'hi' }],
+    maxOutputTokens: 10,
+  };
+  const ok = () =>
+    Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+      usage: { prompt_tokens: 1000, completion_tokens: 100 },
+    });
+
+  it('is used only when enabled, consented to and paying is allowed', async () => {
+    expect((await names(env(on)))[0]).toBe('entrim:e-model');
+    for (const off of [{ ENTRIM_ENABLED: false }, { ENTRIM_ALLOW_PRIVATE_DATA: false }])
+      expect(await names(env({ ...on, ...off }))).toEqual(['groq:g', 'cloudflare:cf-model']);
+    await expect(names(env({ ...on, LLM_FREE_ONLY: true }))).rejects.toThrow('LLM_FREE_ONLY=false');
+    await expect(names(env({ ...on, ENTRIM_API_KEY: undefined }))).rejects.toThrow(
+      'ENTRIM_API_KEY',
+    );
+    await expect(names(env({ ...on, ENTRIM_PRICE_OUTPUT_PER_MTOK: undefined }))).rejects.toThrow(
+      'ENTRIM_PRICE_OUTPUT_PER_MTOK',
+    );
+  });
+
+  it('sends the call to Entrim with its key and model, and estimates the cost', async () => {
+    const sent: Array<{ url: string; auth: string | null; model: unknown; max: unknown }> = [];
+    const { llm } = await buildLlm(env(on), {
+      ...deps(),
+      fetch: async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        sent.push({
+          url: String(url),
+          auth: new Headers(init?.headers).get('authorization'),
+          model: body.model,
+          max: body.max_tokens,
+        });
+        return ok();
+      },
+    });
+    await expect(llm.chat(ask)).resolves.toMatchObject({
+      provider: 'entrim',
+      estimatedCostUsd: 0.002,
+    });
+    expect(sent).toEqual([
+      {
+        url: 'https://entrim.test/v1/chat/completions',
+        auth: 'Bearer ek',
+        model: 'e-model',
+        max: 10,
+      },
+    ]);
+  });
+
+  it.each([
+    [402, 'Payment required'],
+    [400, 'Budget has been exceeded'],
+    [429, 'Insufficient credits'],
+    [401, 'Invalid API key'],
+    [400, 'Invalid model name passed in model=e-model. Call `/v1/models` to view your models.'],
+  ])('as the first provider, hands over when it answers %i "%s"', async (status, message) => {
+    const { llm } = await buildLlm(env({ ...on, LLM_PROVIDER_FALLBACKS: 'cloudflare' }), {
+      ...deps(),
+      fetch: async (url) =>
+        String(url).startsWith('https://entrim.test')
+          ? Response.json({ error: { message, code: String(status) } }, { status })
+          : ok(),
+    });
+    await expect(llm.chat(ask)).resolves.toMatchObject({ provider: 'cloudflare' });
+  });
+
+  it('passes any other rejected request back, as for any first provider', async () => {
+    const { llm } = await buildLlm(env(on), {
+      ...deps(),
+      fetch: async () =>
+        Response.json({ error: { message: 'bad tool schema', code: '400' } }, { status: 400 }),
+    });
+    await expect(llm.chat(ask)).rejects.toMatchObject({ kind: 'bad_request' });
   });
 });

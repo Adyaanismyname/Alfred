@@ -34,7 +34,7 @@ needed, and the conversation tool cache keeps them for follow-ups.
 
 | Tool               | What it does                                                                                                                                                                                       | Policy                |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `coding_start`     | Starts a task on `OWNER/REPO` (optional base branch). It returns at once with the `taskId`.                                                                                                        | internal              |
+| `coding_start`     | Starts a task on a repository you name (optional base branch). It returns at once with the `taskId`.                                                                                               | internal              |
 | `coding_status`    | With no id: recent tasks and the repos Claude can work on (`repoQuery` finds one by name). With an id: progress, Claude's report with test results checked, changed files, cost, PR and `headSha`. | read                  |
 | `coding_message`   | Sends a follow-up instruction to the same session and branch, or resumes a paused or interrupted task.                                                                                             | internal              |
 | `coding_cancel`    | Stops the task. Work so far stays on its branch.                                                                                                                                                   | internal              |
@@ -46,12 +46,24 @@ needed, and the conversation tool cache keeps them for follow-ups.
 message covers resume. Fewer tools cost less context; there is no keyword routing. The model picks the tool and the
 task. When it is unclear which task you mean, it asks (the tool descriptions say so).
 
-**Finding repositories.** Leave `CODING_REPOS` empty and Alfred works on any repository the read-only token can see.
-"Have Claude fix the contact form on my portfolio repo" makes `coding_status` search that list by name and
-description (up to 300 repositories, most recently pushed first), then call `coding_start` with the match. The
-tokens' repository selection is the limit: "All repositories" for everything, "Only select repositories" to narrow
-it. A pull request also needs the write token to cover that repository. Setting `CODING_REPOS` turns this into a
-fixed allowlist.
+**Finding repositories.** `coding_start` takes a project name ("portfolio") or a full name and verifies it before
+anything is queued:
+
+1. With `CODING_REPOS` empty, the name is matched against the repositories the read-only token can see (up to 300):
+   full name, then repository name, then whole words of the name. One match is used; several are returned to Alfred to
+   ask you which. A match only in a description is offered as a candidate, never chosen.
+2. Someone else's repository (not in that list) is accepted only when your own message names it in full.
+3. The runner then asks the remote (`git ls-remote`, same token as the clone) that it can be read and that the base
+   branch exists.
+
+A refusal creates no task and tells the model why (`repository_not_found`, `repository_ambiguous`,
+`repository_not_confirmed`, `repository_not_accessible`, `repository_not_allowed`, `branch_not_found`,
+`repository_unverified`). `coding_status` searches the list by name and description. The tokens' repository selection
+is the limit: "All repositories" for everything, "Only select repositories" to narrow it. A pull request also needs
+the write token to cover that repository. Setting `CODING_REPOS` turns this into a fixed allowlist.
+
+**Message order.** A task can fail within seconds, while Alfred is still writing "queued". Its notice is held until
+that reply is queued for sending (15 minutes at most).
 
 **Continuity.** Task ids returned by the tools enter the conversation's references, so "tell it to use Redis" a few
 messages later reaches the same task without a lookup. After 24 hours, or across conversations, `coding_status` lists
@@ -253,6 +265,7 @@ for anything built on the Agent SDK points to API keys. Whether a personal orche
 | "Claude could not sign in"            | `ANTHROPIC_API_KEY` wrong, revoked or missing on coding-runner                                   |
 | "the Claude account cannot be billed" | Console credit or spend limit reached                                                            |
 | "is not one of the repositories…"     | Add it to `CODING_REPOS`, or leave that empty                                                    |
+| `repository_not_accessible`           | The name is wrong, or `CODING_GITHUB_READ_TOKEN` does not cover that repository                  |
 | "git clone failed … Authentication"   | Private repo: `CODING_GITHUB_READ_TOKEN` missing or not granted that repository                  |
 | "the coding workspace is full"        | Raise `CODING_DISK_MB`, or lower `CODING_WORKSPACE_DAYS`                                         |
 | Task "interrupted" after a deploy     | Expected: turns do not survive a restart. Say "continue" (the session resumes)                   |

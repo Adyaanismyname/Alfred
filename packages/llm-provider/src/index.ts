@@ -257,3 +257,4 @@ export * from './failover.js';
 export * from './quota.js';
 export * from './openai.js';
 export * from './cloudflare.js';
+export * from './entrim.js';
