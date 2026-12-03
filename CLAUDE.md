@@ -65,6 +65,14 @@ Update the status file at the end of every milestone.
   (`<name>Local`). External-action tools need a `verify` policy + verifier tool.
 - When editing files with a script, assert that every replacement matched: prettier reflows code and a silent
   no-op replace has bitten this repo several times.
+- **Ask the owner before anything resource-heavy.** STOP and get explicit approval before running a test or operation
+  that needs substantial storage (more than ~500 MB of downloads, datasets, model weights, generated files or caches
+  that outlive the task) or compute (training, large batch inference, any GPU use, a build or job expected to run
+  longer than ~10 minutes, more than ~4 parallel jobs, or more than ~4 GB of memory). The request must state: (1) what
+  you want to run and why, (2) estimated compute cost (runtime, CPU/GPU, memory), (3) estimated storage cost (size,
+  and whether it will be cleaned up), (4) the cheaper alternative you considered. Wait for a clear yes. If it is not
+  given, use the lighter alternative or report that the test could not be run. Routine work (small unit tests,
+  `pnpm build/lint/test`, reading files, small package installs, the `test-db.sh` containers) needs no approval.
 
 ## Gotchas learned
 
