@@ -146,12 +146,34 @@ export function briefApproval(a: ApprovalView): string {
   }
   if (a.tool === 'coding_create_pr' && typeof args.repo === 'string')
     return `open a pull request on ${args.repo}${typeof args.title === 'string' ? `: "${clip(args.title, 60)}"` : ''}`;
+  if (a.tool === 'coding_create_repo' && typeof args.name === 'string')
+    return `create ${args.private === false ? 'public' : 'private'} GitHub repository ${args.name}`;
   if (a.tool === 'whatsapp_send_message' && typeof args.to === 'string')
     return `WhatsApp to ${args.to}${typeof args.text === 'string' ? `: "${clip(args.text, 50)}"` : ''}`;
   return `${label}${a.account && a.account !== 'none' ? ` (${a.account})` : ''}`;
 }
 
+function describeNewRepo(a: ApprovalView): string | undefined {
+  const args = (a.args ?? {}) as Record<string, unknown>;
+  const t = ((a.preview ?? {}) as { task?: Record<string, unknown> | null }).task;
+  if (typeof args.name !== 'string') return undefined;
+  const ch = t?.changes as { files?: number; paths?: string[] } | null | undefined;
+  return [
+    `Want me to create a ${args.private === false ? 'PUBLIC' : 'private'} GitHub repository "${args.name}" and put Claude's work in it?`,
+    '',
+    ch?.files
+      ? `Files: ${ch.files} (${clip((ch.paths ?? []).join(', '), 300)})`
+      : 'Files: none recorded',
+    '',
+    'Say yes to create it or no to scrap it.',
+  ].join('\n');
+}
+
 export function describeApproval(a: ApprovalView, now = new Date(), tz = 'UTC'): string {
+  if (a.tool === 'coding_create_repo') {
+    const repo = describeNewRepo(a);
+    if (repo) return repo;
+  }
   if (a.tool === 'coding_create_pr') {
     const pr = describePullRequest(a);
     if (pr) return pr;

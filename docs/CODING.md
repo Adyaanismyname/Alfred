@@ -35,16 +35,18 @@ coding_tasks (state, usage, report, diff) ── Notification ──► WhatsApp
 **The tools.** Eight tools, about 230 catalog tokens in total. In `AGENT_TOOL_MODE=catalog` they are loaded only when
 needed, and the conversation tool cache keeps them for follow-ups.
 
-| Tool                | What it does                                                                                                                                                                                                                      | Policy                |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `coding_start`      | Starts a task on a repository you name (optional base branch), or on none: omit `repo` and Claude works in an empty scratch directory. `sendFiles` asks for the finished files on WhatsApp. It returns at once with the `taskId`. | internal              |
-| `coding_status`     | With no id: recent tasks and the repos Claude can work on (`repoQuery` finds one by name). With an id: progress, Claude's report with test results checked, changed files, finished `files`, cost, PR and `headSha`.              | read                  |
-| `coding_send_files` | Sends finished files (default: the ones `coding_status` lists, or any file of the task) to your WhatsApp. Reports per file whether WhatsApp took it.                                                                              | internal              |
-| `coding_message`    | Sends a follow-up instruction to the same session and branch, or resumes a paused or interrupted task.                                                                                                                            | internal              |
-| `coding_cancel`     | Stops the task. Work so far stays on its branch.                                                                                                                                                                                  | internal              |
-| `coding_diff`       | The unified diff against the base, paged, or one file.                                                                                                                                                                            | read                  |
-| `coding_create_pr`  | Pushes the branch and opens or updates a pull request.                                                                                                                                                                            | **approval** + verify |
-| `coding_verify_pr`  | An independent read of the pull request: open, with the expected commit.                                                                                                                                                          | read                  |
+| Tool                 | What it does                                                                                                                                                                                                                      | Policy                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `coding_start`       | Starts a task on a repository you name (optional base branch), or on none: omit `repo` and Claude works in an empty scratch directory. `sendFiles` asks for the finished files on WhatsApp. It returns at once with the `taskId`. | internal              |
+| `coding_status`      | With no id: recent tasks and the repos Claude can work on (`repoQuery` finds one by name). With an id: progress, Claude's report with test results checked, changed files, finished `files`, cost, PR and `headSha`.              | read                  |
+| `coding_send_files`  | Sends finished files (default: the ones `coding_status` lists, or any file of the task) to your WhatsApp. Reports per file whether WhatsApp took it.                                                                              | internal              |
+| `coding_message`     | Sends a follow-up instruction to the same session and branch, or resumes a paused or interrupted task.                                                                                                                            | internal              |
+| `coding_cancel`      | Stops the task. Work so far stays on its branch.                                                                                                                                                                                  | internal              |
+| `coding_diff`        | The unified diff against the base, paged, or one file.                                                                                                                                                                            | read                  |
+| `coding_create_pr`   | Pushes the branch and opens or updates a pull request.                                                                                                                                                                            | **approval** + verify |
+| `coding_create_repo` | Creates a new private GitHub repository under your account from a repo-less task and commits its code and text files (not `.alfred-out`, which is for sending). Refuses a name that already holds other content.                  | **approval** + verify |
+| `coding_verify_repo` | An independent read of the new repository: it exists, at the expected commit.                                                                                                                                                     | read                  |
+| `coding_verify_pr`   | An independent read of the pull request: open, with the expected commit.                                                                                                                                                          | read                  |
 
 `coding_status` replaces the separate list, result and resume tools from the brief, and `coding_message` with no
 message covers resume. Fewer tools cost less context; there is no keyword routing. The model picks the tool and the
@@ -256,7 +258,7 @@ for anything built on the Agent SDK points to API keys. Whether a personal orche
 1. **Claude credential.** Create an API key in the Anthropic Console and set a monthly spend limit there.
 2. **GitHub tokens.** Create two fine-grained tokens, limited to the repositories Alfred may work on:
    - `CODING_GITHUB_READ_TOKEN`, for coding-runner. Read-only: Contents, Metadata, Actions, Pull requests, Issues.
-   - `CODING_GITHUB_TOKEN`, for mcp-server. Read and write on Contents and Pull requests. Omit it and
+   - `CODING_GITHUB_TOKEN`, for mcp-server. Read and write on Contents and Pull requests; add Administration (read and write) to let `coding_create_repo` make new repositories (a classic token with the `repo` scope also works). Without it, only that tool fails, with a message saying so. Omit it and
      `coding_create_pr` explains that pull requests are not set up.
 3. **Environment.** In Dokploy, open the compose and go to Environment:
    ```

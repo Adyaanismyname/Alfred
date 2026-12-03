@@ -652,6 +652,101 @@ export function registerCodingTools(server: McpServer, deps: ServerDeps, c: Codi
   });
 
   defineTool(server, deps, {
+    name: 'coding_create_repo',
+    title: 'Create a GitHub repository',
+    input: z.object({
+      taskId: TaskId,
+      name: z
+        .string()
+        .regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/)
+        .describe("the new repository name (no owner: it is created under the owner's account)"),
+      headSha: z
+        .string()
+        .regex(/^[0-9a-f]{40}$/)
+        .describe('from coding_status: the exact work the owner approves'),
+      description: z.string().max(350).optional(),
+      private: z.boolean().optional().describe('default true'),
+    }),
+    output: z.object({
+      taskId: z.string(),
+      repo: z.string(),
+      url: z.string(),
+      private: z.boolean(),
+      commitSha: z.string(),
+      created: z.boolean(),
+    }),
+    handler: async (a) => {
+      if (!c.github)
+        throw new ToolInputError(
+          'GitHub writes are not set up: CODING_GITHUB_TOKEN is missing on the MCP server',
+        );
+      const t = await find(a.taskId);
+      if (t.repo)
+        throw new ToolInputError(
+          `this task works on ${t.repo}; use coding_create_pr. coding_create_repo is for tasks without a repository`,
+        );
+      if (ACTIVE.includes(t.status))
+        throw new ToolInputError('Claude is still working on this task; wait until it finishes');
+      if (!t.headSha || t.headSha === t.baseSha)
+        throw new ToolInputError(
+          'this task has no code or text files to publish (files in .alfred-out are for sending, not for a repository)',
+        );
+      if (t.headSha !== a.headSha)
+        throw new ToolInputError(
+          'the task changed after this was approved; check coding_status and ask again',
+        );
+      const ch = await c.runner.changes(a.taskId);
+      if (ch.headSha !== a.headSha)
+        throw new ToolInputError('the workspace does not match the approved work; ask again');
+      if (!ch.changes.length) throw new ToolInputError('this task has no changes to publish');
+      const isPrivate = a.private ?? true;
+      try {
+        const r = await c.github.createRepoWithFiles({
+          name: a.name,
+          description: clip(a.description ?? t.title, 350),
+          private: isPrivate,
+          message: `Add work from Alfred (${a.headSha.slice(0, 7)})`,
+          changes: ch.changes,
+        });
+        return {
+          taskId: t.id,
+          repo: r.repo,
+          url: r.url,
+          private: isPrivate,
+          commitSha: r.commitSha,
+          created: r.created,
+        };
+      } catch (e) {
+        if (e instanceof GitHubError) throw new ToolInputError(e.message);
+        throw e;
+      }
+    },
+  });
+
+  defineTool(server, deps, {
+    name: 'coding_verify_repo',
+    title: 'Verify a created repository',
+    input: z.object({
+      repo: z.string().regex(REPO_RE),
+      commitSha: z.string().regex(/^[0-9a-f]{40}$/),
+    }),
+    output: z.object({ verified: z.boolean(), detail: z.string(), url: z.string().nullable() }),
+    handler: async (a) => {
+      if (!c.github) return { verified: false, detail: 'GitHub writes are not set up', url: null };
+      const h = await c.github.repoHead(a.repo);
+      if (!h) return { verified: false, detail: `no repository ${a.repo}`, url: null };
+      const verified = h.headSha === a.commitSha;
+      return {
+        verified,
+        detail: verified
+          ? `${a.repo} exists (${h.private ? 'private' : 'public'}) at commit ${a.commitSha.slice(0, 7)}`
+          : `${a.repo} exists but its default branch is at ${h.headSha?.slice(0, 7) ?? 'nothing'}`,
+        url: h.url,
+      };
+    },
+  });
+
+  defineTool(server, deps, {
     name: 'coding_verify_pr',
     title: 'Verify a pull request',
     input: z.object({
