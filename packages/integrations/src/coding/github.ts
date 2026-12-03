@@ -28,6 +28,24 @@ export interface PublishResult {
   created: boolean;
 }
 
+export interface CreateRepoRequest {
+  name: string;
+  description: string;
+  private: boolean;
+  /** The commit message; also how a retry recognises its own earlier commit. */
+  message: string;
+  changes: CodingChange[];
+}
+
+export interface CreateRepoResult {
+  repo: string;
+  url: string;
+  defaultBranch: string;
+  commitSha: string;
+  /** false: the repository already existed from an earlier attempt of the same request. */
+  created: boolean;
+}
+
 /**
  * Publishes a task's branch through GitHub's REST API (Git data + pull requests), from the files the runner reports.
  * The token lives only in mcp-server, never where Claude runs. Idempotent: running it again after an unknown outcome
@@ -127,6 +145,104 @@ export class GitHubRepos {
       draft: p.draft,
     });
     return { number: pr!.number, url: pr!.html_url, commitSha, created: true };
+  }
+
+  /**
+   * Creates a repository under the token's own account and commits `changes` to its default branch.
+   * Idempotent: a retry after an unknown outcome accepts the repository only if it is still the fresh one this call
+   * made (one root "Initial commit") or already holds this commit; any other existing repository is refused.
+   */
+  async createRepoWithFiles(p: CreateRepoRequest): Promise<CreateRepoResult> {
+    let created = true;
+    const repo = await this.req<{ full_name: string; html_url: string; default_branch: string }>(
+      'POST',
+      '/user/repos',
+      {
+        name: p.name,
+        description: p.description,
+        private: p.private,
+        auto_init: true, // the Git data API cannot write to an empty repository
+      },
+    ).catch(async (e: unknown) => {
+      if (!(e instanceof GitHubError)) throw e;
+      if (e.status === 403 || e.status === 404)
+        throw new GitHubError(
+          e.status,
+          `${e.message}. The token cannot create repositories: it needs Administration: read and write on your own account (or a classic token with the repo scope)`,
+        );
+      if (e.status !== 422) throw e;
+      created = false; // the name is taken
+      const me = await this.req<{ login: string }>('GET', '/user');
+      return this.req<{ full_name: string; html_url: string; default_branch: string }>(
+        'GET',
+        `/repos/${me!.login}/${p.name}`,
+        undefined,
+        true,
+      );
+    });
+    if (!repo) throw new GitHubError(422, `GitHub refused the repository name "${p.name}"`);
+    const r = `/repos/${repo.full_name}`;
+    const branch = repo.default_branch;
+    const head = (await this.req<{ object: { sha: string } }>(
+      'GET',
+      `${r}/git/ref/heads/${branch}`,
+    ))!.object.sha;
+    const headCommit = (await this.req<{
+      message: string;
+      parents: unknown[];
+      tree: { sha: string };
+    }>('GET', `${r}/git/commits/${head}`))!;
+    const result = (commitSha: string, madeNow: boolean): CreateRepoResult => ({
+      repo: repo.full_name,
+      url: repo.html_url,
+      defaultBranch: branch,
+      commitSha,
+      created: madeNow,
+    });
+    if (headCommit.message.trim() === p.message) return result(head, false); // already published
+    if (!(headCommit.parents.length === 0 && headCommit.message.trim() === 'Initial commit'))
+      throw new GitHubError(
+        409,
+        `a repository named ${repo.full_name} already exists with other content; pick another name`,
+      );
+    const entries = [];
+    for (const c of p.changes) {
+      if ('deleted' in c) continue; // nothing to delete in a new repository
+      const blob = await this.req<{ sha: string }>('POST', `${r}/git/blobs`, {
+        content: c.content,
+        encoding: 'base64',
+      });
+      entries.push({ path: c.path, mode: c.mode, type: 'blob', sha: blob!.sha });
+    }
+    const tree = await this.req<{ sha: string }>('POST', `${r}/git/trees`, {
+      base_tree: headCommit.tree.sha,
+      tree: entries,
+    });
+    const commit = await this.req<{ sha: string }>('POST', `${r}/git/commits`, {
+      message: p.message,
+      tree: tree!.sha,
+      parents: [head],
+    });
+    await this.req('PATCH', `${r}/git/refs/heads/${branch}`, { sha: commit!.sha, force: false });
+    return result(commit!.sha, created);
+  }
+
+  /** An independent read of a repository's default branch head, for verifying createRepoWithFiles. */
+  async repoHead(repo: string) {
+    const info = await this.req<{ html_url: string; default_branch: string; private: boolean }>(
+      'GET',
+      `/repos/${repo}`,
+      undefined,
+      true,
+    );
+    if (!info) return null;
+    const ref = await this.req<{ object: { sha: string } }>(
+      'GET',
+      `/repos/${repo}/git/ref/heads/${info.default_branch}`,
+      undefined,
+      true,
+    );
+    return { url: info.html_url, private: info.private, headSha: ref?.object.sha ?? null };
   }
 
   /** An independent read of the pull request, for verifying that the publish really happened. */

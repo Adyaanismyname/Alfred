@@ -943,6 +943,7 @@ export class SimWorld implements ToolGateway {
       'calendar_create_assignment_reminder',
       'coding_start',
       'coding_create_pr',
+      'coding_create_repo',
     ].includes(name);
   }
 }

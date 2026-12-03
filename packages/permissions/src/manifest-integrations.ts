@@ -349,6 +349,24 @@ export const codingDefs: ToolDef[] = [
       },
     },
   ),
+  approval(
+    'coding_create_repo',
+    "Create a new GitHub repository under the owner's account (private unless told otherwise) from a finished coding task that has no repository, committing its code and text files. The owner approves this exact work (headSha from coding_status). Files for sending live in .alfred-out and are not included.",
+    {
+      accountArg: 'name',
+      timeoutMs: 120_000,
+      previewTool: 'coding_status',
+      idempotency: 'naturally_idempotent',
+      verify: {
+        tool: 'coding_verify_repo',
+        argsFrom: { repo: 'result.repo', commitSha: 'result.commitSha' },
+      },
+    },
+  ),
+  read(
+    'coding_verify_repo',
+    'Check that a repository really exists on GitHub at the expected commit. Verifies coding_create_repo.',
+  ),
   read(
     'coding_verify_pr',
     'Check that a pull request really is open on GitHub with the expected commit. Verifies coding_create_pr.',
