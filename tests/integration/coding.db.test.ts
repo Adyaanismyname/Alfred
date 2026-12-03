@@ -747,6 +747,10 @@ dbDescribe(
           [a.id, null], // the owner's own chat, never anyone else
         ]);
         expect(rows[0]!.text).toContain('Claude finished: r');
+        // the owner's reply to a notice ("it's done") must find it in the conversation the model reads
+        const msg = await prisma.message.findFirstOrThrow({ orderBy: { seq: 'desc' } });
+        expect(msg).toMatchObject({ role: 'ASSISTANT', runId: null });
+        expect(msg.content).toContain('Claude finished: r');
       });
 
       it('holds only coding notices, and not for ever', async () => {

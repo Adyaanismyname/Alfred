@@ -142,11 +142,9 @@ export class WhatsAppChannel {
           refType: 'notification',
           refId: n.id,
         };
-        await this.outbox.enqueueText(
-          `notif:${n.id}`,
-          n.title && n.title !== n.body ? `*${n.title}*\n${n.body}` : n.body,
-          e,
-        );
+        const text = n.title && n.title !== n.body ? `*${n.title}*\n${n.body}` : n.body;
+        await this.outbox.enqueueText(`notif:${n.id}`, text, e);
+        await this.remember(text);
         // Files stored for this notice (a finished coding task's documents) follow it, however long it was held.
         const files = (n.data as { attachmentIds?: unknown } | null)?.attachmentIds;
         if (Array.isArray(files))
@@ -154,6 +152,39 @@ export class WhatsAppChannel {
             await this.outbox.enqueueFile(`notif:${n.id}:file:${id}`, id, undefined, e);
       },
     };
+  }
+
+  /**
+   * Put what Alfred just sent on its own initiative (a reminder, a finished task) into the conversation the model reads,
+   * so the owner's reply to it ("it's done") has something to refer to. Same append as memory's appendMessage; it must
+   * never cost the owner the notice itself, so a failure here is only logged.
+   */
+  private async remember(text: string): Promise<void> {
+    try {
+      await this.d.prisma.$transaction(async (tx) => {
+        const conv =
+          (await tx.conversation.findFirst({
+            orderBy: { updatedAt: 'desc' },
+            select: { id: true },
+          })) ?? (await tx.conversation.create({ data: {} }));
+        await tx.conversation.update({ where: { id: conv.id }, data: { updatedAt: new Date() } });
+        const last = await tx.message.findFirst({
+          where: { conversationId: conv.id },
+          orderBy: { seq: 'desc' },
+          select: { seq: true },
+        });
+        await tx.message.create({
+          data: {
+            conversationId: conv.id,
+            role: 'ASSISTANT',
+            content: text.length > 700 ? `${text.slice(0, 699)}…` : text,
+            seq: (last?.seq ?? 0) + 1,
+          },
+        });
+      });
+    } catch (e) {
+      this.d.log?.warn({ err: String(e) }, 'could not record a notification in the conversation');
+    }
   }
 
   private async onLink(info: LinkInfo): Promise<void> {
