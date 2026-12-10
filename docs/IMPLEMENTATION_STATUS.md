@@ -17,6 +17,13 @@ Legend: ✅ verified by execution · 🟡 implemented, not verified live · ⬜ 
 | 7   | ~~Dashboard~~ removed: WhatsApp + SSH + private API     | n/a                                                            |
 | 8   | Hardening, recovery testing, final verification         | ⬜                                                             |
 
+## Training-data export (2026-12-10)
+
+Nothing new is written at runtime: `run_messages` already keeps every run's exact prompt, tool calls and tool
+results, `tool_calls` the outcome of each call, and nothing deletes them. `scripts/export-training.mjs` joins them into
+one JSON line per run with a label per reply (the call(s) made at that step, outcome, model). Contains message bodies:
+keep the file private. ✅ logic checked on a synthetic run; 🟡 not run against a real database.
+
 ## Entrim provider (2026-12-01; see [PROVIDERS.md](./PROVIDERS.md))
 
 ✅ in tests with a fake endpoint, 🟡 **never called with a real key**. Optional paid GPT-OSS-120B route, off unless

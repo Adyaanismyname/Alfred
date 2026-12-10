@@ -17,3 +17,6 @@ eval-results
 # local, machine-specific (your Alfred URL)
 .alfred-url
 vitest.json
+
+# training exports contain message bodies
+*.jsonl
